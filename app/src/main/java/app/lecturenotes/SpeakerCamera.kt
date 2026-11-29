@@ -51,6 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -106,6 +108,16 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
     var showList by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<File?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    // ズーム（指で広げる・つまむ、または倍率のボタン）
+    var cam by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    var zoom by remember { mutableStateOf(1f) }
+    fun setZoom(z: Float) {
+        val c = cam ?: return
+        val zs = c.cameraInfo.zoomState.value
+        val v = z.coerceIn(zs?.minZoomRatio ?: 1f, zs?.maxZoomRatio ?: 1f)
+        zoom = v
+        c.cameraControl.setZoomRatio(v)
+    }
 
     val preview = remember {
         PreviewView(context).apply {
@@ -125,7 +137,7 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
                 provider = p
                 val use = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
                 p.unbindAll()
-                p.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, use)
+                cam = p.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, use)
             } catch (e: Exception) {
                 cameraError = "カメラを使えません：${e.message?.take(80)}"
             }
@@ -143,13 +155,13 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
             return
         }
         val at = nowMs()
+        // 周りの邪魔にならないよう、知らせは控えめに（画面は光らせず、ボタンの縁が一瞬変わるのと、文字だけ）
         flash = true
-        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         scope.launch {
             withContext(Dispatchers.IO) { Photos.save(id, bmp, at) }
             photos = Photos.list(id)
             message = "保存しました（${photos.size}枚）"
-            delay(120)
+            delay(400)
             flash = false
         }
     }
@@ -161,7 +173,6 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
             countdown = null
             shoot()
         } else {
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             delay(1000)
             if (countdown == c) countdown = c - 1
         }
@@ -176,14 +187,13 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
             // 出さない：映像は小さく透明にして動かし続ける（撮れるように）
             else -> Modifier.align(Alignment.BottomStart).size(4.dp).alpha(0f)
         }
-        AndroidView(factory = { preview }, modifier = pm)
-        if (flash) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.5f)))
-        countdown?.let { c ->
-            Text(
-                "$c", color = Color.White, fontSize = 96.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.35f), CircleShape).padding(horizontal = 36.dp),
-            )
-        }
+        // 映像の上で指を広げる・つまむとズーム
+        AndroidView(
+            factory = { preview },
+            modifier = pm.pointerInput(Unit) {
+                detectTransformGestures { _, _, z, _ -> if (z != 1f) setZoom(zoom * z) }
+            },
+        )
 
         // 右下：操作（上から 閉じる・映像・タイマー・写真・撮影）
         Column(
@@ -206,13 +216,19 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
                 timer = if (timer > 0) 0 else 3
                 st.camTimer = timer
             }
+            // 倍率：押すたびに 1× → 2× → 4× → 1×（指でも細かく変えられる）
+            Pill("🔍 ${"%.1f".format(zoom)}×") {
+                setZoom(when { zoom < 1.9f -> 2f; zoom < 3.9f -> 4f; else -> 1f })
+            }
             Pill("🖼 ${photos.size}枚") { showList = !showList }
-            // 撮影ボタン
+            // 撮影ボタン（タイマーの残りはボタンの中に小さく出す）
             Surface(
                 shape = CircleShape,
-                color = if (countdown != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                shadowElevation = 6.dp,
-                modifier = Modifier.size(68.dp).clickable {
+                color = if (countdown != null) Color(0xFF8D6E63) else MaterialTheme.colorScheme.primary,
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(60.dp)
+                    .border(if (flash) 3.dp else 0.dp, Color.White, CircleShape)
+                    .clickable {
                     when {
                         countdown != null -> countdown = null
                         timer > 0 -> countdown = timer
@@ -221,7 +237,7 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
                 },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(if (countdown != null) "やめる" else "📷", fontSize = if (countdown != null) 14.sp else 28.sp, color = Color.White)
+                    Text(countdown?.toString() ?: "📷", fontSize = if (countdown != null) 20.sp else 24.sp, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
