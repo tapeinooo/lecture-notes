@@ -88,6 +88,17 @@ class Settings(context: Context) {
     var backupAudio by bool("backupAudio", true)
     var backupAudioWifiOnly by bool("backupAudioWifiOnly", true)
 
+    // Claude に読ませるための控え（自分だけの非公開の GitHub リポジトリ）
+    var notesEnabled by bool("notesEnabled", false)
+    var notesRepo by str("notesRepo", "tapeinooo/tapei-notes")
+    var notesToken by str("notesToken", "")
+    /** 送らないラベル */
+    var notesExclude: Set<String>
+        get() = p.getStringSet("notesExclude", null)?.toSet() ?: emptySet()
+        set(v) {
+            p.edit().putStringSet("notesExclude", v).apply()
+        }
+
     /** 一覧で開いている日（null = まだ一度も変えていない） */
     var openDays: Set<String>?
         get() = p.getStringSet("openDays", null)?.toSet()

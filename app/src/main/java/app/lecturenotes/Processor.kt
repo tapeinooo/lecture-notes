@@ -173,6 +173,7 @@ object Processor {
 
         if (compressOne(sessions)) return true
         if (Backup.step(app)) return true
+        if (NotesSync.step(app)) return true
 
         status.value = idleStatus(online)
         return false

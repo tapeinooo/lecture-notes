@@ -2443,6 +2443,9 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                 Section("Google ドライブに控え")
                 DriveBackupSettings()
 
+                Section("Claude に読ませる控え（GitHub）")
+                NotesSyncSettings()
+
                 Section("ラベルと話し手")
                 LabelSpeakerSettings()
 
@@ -2528,6 +2531,73 @@ private fun DriveBackupSettings() {
         }
     }
     Text("合言葉：${Backup.token(context)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+}
+
+/** Claude に読ませるための控え：自分だけの非公開の GitHub リポジトリに文章を送る */
+@Composable
+private fun NotesSyncSettings() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uri = LocalUriHandler.current
+    val st = remember { Settings(context) }
+    val labels by Meta.labels.collectAsState()
+    var on by remember { mutableStateOf(st.notesEnabled) }
+    var repo by remember { mutableStateOf(st.notesRepo) }
+    var token by remember { mutableStateOf(st.notesToken) }
+    var showToken by remember { mutableStateOf(false) }
+    var exclude by remember { mutableStateOf(st.notesExclude) }
+    var msg by remember { mutableStateOf("") }
+    val nstatus by NotesSync.status.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Switch(checked = on, onCheckedChange = { on = it; st.notesEnabled = it; Processor.wake() })
+        Text("自動で送る", Modifier.padding(start = 8.dp))
+    }
+    Text(
+        "話ごとの文章（要約と全文）を、自分だけの非公開の GitHub リポジトリに送ります。" +
+            "Claude Code でそのリポジトリを開くと、Claude が記録を読んで探したり、まとめたりできます。音声は送りません。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+    )
+    Text("① 非公開のリポジトリを作る（名前の例：tapei-notes。「Private」を選ぶ）", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+    OutlinedButton(onClick = { uri.openUri("https://github.com/new") }) { Text("リポジトリを作る ↗") }
+    Text(
+        "② トークンを作る：「Fine-grained」→ Repository access は「Only select repositories」でそのリポジトリだけ → " +
+            "Permissions の「Contents」を「Read and write」→ 作ったトークンをコピー",
+        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp),
+    )
+    OutlinedButton(onClick = { uri.openUri("https://github.com/settings/personal-access-tokens/new") }) { Text("トークンを作る ↗") }
+    Text("③ リポジトリの名前とトークンを入れる", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+    OutlinedTextField(
+        value = repo, onValueChange = { repo = it; st.notesRepo = it.trim() },
+        label = { Text("リポジトリ（持ち主/名前）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+    )
+    KeyField("トークン", token, showToken) { token = it; st.notesToken = it.trim() }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { showToken = !showToken }) { Text(if (showToken) "隠す" else "見る") }
+        OutlinedButton(onClick = {
+            scope.launch {
+                msg = "確かめています…"
+                msg = withContext(Dispatchers.IO) { NotesSync.test(context) }
+            }
+        }, enabled = repo.isNotBlank() && token.isNotBlank()) { Text("つながるか確かめる") }
+    }
+    if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall)
+    if (nstatus.isNotEmpty()) Text(nstatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+    Text("送らないラベル（選んだラベルの記録は送らない。送ってあれば消す）", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEach { l ->
+            FilterChip(
+                selected = l in exclude,
+                onClick = {
+                    exclude = if (l in exclude) exclude - l else exclude + l
+                    st.notesExclude = exclude
+                    Processor.wake()
+                },
+                label = { Text(if (l in exclude) "🚫 $l" else l) },
+            )
+        }
+    }
+    OutlinedButton(onClick = { NotesSync.resendAll(context); msg = "送り直し始めました" }, enabled = on) { Text("全部送り直す") }
 }
 
 @Composable
