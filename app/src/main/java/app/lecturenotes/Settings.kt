@@ -88,6 +88,14 @@ class Settings(context: Context) {
     var backupAudio by bool("backupAudio", true)
     var backupAudioWifiOnly by bool("backupAudioWifiOnly", true)
 
+    // 話し手の写真：映像の出し方（small 小さく左下・full 全画面・off 出さない）と、タイマー（3秒 か 0＝すぐ）
+    var camView by str("camView", "small")
+    var camTimer: Int
+        get() = p.getInt("camTimer", 3)
+        set(v) {
+            p.edit().putInt("camTimer", v).apply()
+        }
+
     // Claude に読ませるための控え（自分だけの非公開の GitHub リポジトリ）
     var notesEnabled by bool("notesEnabled", false)
     var notesRepo by str("notesRepo", "tapeinooo/tapei-notes")

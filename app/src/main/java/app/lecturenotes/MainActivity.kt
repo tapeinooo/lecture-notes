@@ -684,6 +684,11 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     var menu by remember { mutableStateOf(false) }
     // 再生（始める前に確かめる）
     var askPlay by remember { mutableStateOf(false) }
+    // 話し手の写真（撮影の層を出しているか）
+    var camera by remember { mutableStateOf(false) }
+    val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) camera = true else Processor.status.value = "カメラの許可がないので、写真を撮れません"
+    }
     // 会話：名前を付けている話し手
     var renaming by remember { mutableStateOf<String?>(null) }
     val play by Player.state.collectAsState()
@@ -748,6 +753,15 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     MenuItem("▶️", "録音を再生", enabled = live.sessionId == null && s.segments.isNotEmpty()) {
                         menu = false
                         askPlay = true
+                    }
+                    MenuHeader("写真")
+                    MenuItem("📷", if (camera) "話し手の写真を閉じる" else "話し手の写真を撮る") {
+                        menu = false
+                        when {
+                            camera -> camera = false
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> camera = true
+                            else -> camPerm.launch(Manifest.permission.CAMERA)
+                        }
                     }
                     MenuHeader("共有")
                     MenuItem("📤", "文章を送る") {
@@ -1042,6 +1056,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         }
     }
 
+    // 話し手の写真：記録の画面の上に重ねる（右下に撮影ボタン）
+    if (camera) {
+        SpeakerCameraLayer(id, nowMs = { if (isRec) live.elapsedMs() else s.durationMs }, onClose = { camera = false })
+    }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
