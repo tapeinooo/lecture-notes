@@ -15,7 +15,53 @@ object Glossary {
     fun load(context: Context): String {
         val f = file(context)
         if (!f.exists()) f.writeText(default(context))
-        return f.readText()
+        val text = f.readText()
+        // 前の形（長い説明・同じ見出しのくり返し）なら、まとめ直して保存する
+        val tidy = tidy(text)
+        if (tidy != text) f.writeText(tidy)
+        return tidy
+    }
+
+    /** いちばん上の説明（1行） */
+    const val HEADER = "# 1行に1語。「誤→正」は直し方（例：聖霊→聖なる力）。# の行は見出し"
+
+    /** 前の版の長い説明の行 */
+    private fun isOldHeader(line: String) =
+        line.startsWith("# 用語集（") || line.startsWith("# ・") || line == HEADER
+
+    /**
+     * まとめ直す：
+     *  - いちばん上の長い説明を1行にする
+     *  - 同じ見出し（# 直したところから など）が何度も出てくるものを1つにまとめ、同じ語の重なりを消す
+     *  - 見出しの並びは、最初に出てきた順のまま
+     */
+    fun tidy(text: String): String {
+        val order = ArrayList<String?>() // null = 見出しの前
+        val items = LinkedHashMap<String?, LinkedHashSet<String>>()
+        var cur: String? = null
+        items[null] = LinkedHashSet()
+        order.add(null)
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty() || isOldHeader(line)) continue
+            if (line.startsWith("#")) {
+                cur = line.removePrefix("#").trim()
+                if (cur !in items) { items[cur] = LinkedHashSet(); order.add(cur) }
+                continue
+            }
+            items.getValue(cur).add(line)
+        }
+        val sb = StringBuilder(HEADER).append('\n')
+        for (h in order) {
+            val list = items.getValue(h)
+            if (h == null) {
+                if (list.isNotEmpty()) sb.append('\n').append(list.joinToString("\n")).append('\n')
+                continue
+            }
+            if (list.isEmpty()) continue
+            sb.append("\n# ").append(h).append('\n').append(list.joinToString("\n")).append('\n')
+        }
+        return sb.toString()
     }
 
     fun save(context: Context, text: String) {
@@ -89,13 +135,14 @@ object Glossary {
         return out.toList()
     }
 
-    /** 用語集にない語だけを、見出しを付けて末尾に足す */
+    /** 用語集にない語だけを、その見出しの欄に足す（見出しがなければ末尾に作る。見出しはくり返さない） */
     fun append(context: Context, words: List<String>, heading: String): Int {
         val cur = load(context)
         val have = terms(cur).toSet() + entries(cur).toSet()
         val add = words.map { it.trim() }.filter { it.isNotEmpty() && it !in have }.distinct()
         if (add.isEmpty()) return 0
-        save(context, cur.trimEnd() + "\n\n# $heading\n" + add.joinToString("\n") + "\n")
+        // 見出しの欄の終わりに足してから、まとめ直す（同じ見出しが2つになっても1つにまとまる）
+        save(context, tidy(cur.trimEnd() + "\n\n# $heading\n" + add.joinToString("\n") + "\n"))
         return add.size
     }
 }
