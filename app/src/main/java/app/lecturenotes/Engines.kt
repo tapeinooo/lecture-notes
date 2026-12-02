@@ -425,3 +425,41 @@ object Cerebras {
         return (0 until arr.length()).map { arr.getJSONObject(it).optString("id") }.filter { it.isNotEmpty() }.sorted()
     }
 }
+
+/**
+ * AssemblyAI（聞き取りの予備）。登録でもらえる無料分を使う。日本語は多言語のモデル。
+ * 音声を上げる → 文字起こしを頼む → でき上がるまで待つ、の3段階。
+ */
+object AssemblyAI {
+    private const val BASE = "https://api.assemblyai.com/v2"
+    const val MODEL = "universal"
+
+    private fun headers(key: String) = mapOf("Authorization" to key.trim())
+
+    fun transcribe(key: String, audio: File, timeoutMs: Int): String {
+        val start = System.currentTimeMillis()
+        val up = JSONObject(Http.post("$BASE/upload", headers(key), audio.readBytes(), "application/octet-stream", timeoutMs))
+        val url = up.getString("upload_url")
+        fun request(model: String?): String {
+            val body = JSONObject().put("audio_url", url).put("language_code", "ja").put("punctuate", true).put("format_text", true)
+            if (model != null) body.put("speech_model", model)
+            return JSONObject(Http.post("$BASE/transcript", headers(key), body.toString().toByteArray(), "application/json", 30_000)).getString("id")
+        }
+        // 決まったモデルで日本語を受け付けないときは、多言語のモデルを指定して頼み直す
+        val id = try { request(null) } catch (e: HttpError) { if (e.code == 400) request(MODEL) else throw e }
+        while (true) {
+            Thread.sleep(1_000)
+            val j = JSONObject(Http.get("$BASE/transcript/$id", headers(key)))
+            when (j.optString("status")) {
+                "completed" -> return Deepgram.joinJa(j.optString("text"))
+                "error" -> throw HttpError(500, j.optString("error").take(200))
+            }
+            if (System.currentTimeMillis() - start > timeoutMs) throw java.io.IOException("AssemblyAI が時間内に終わりませんでした")
+        }
+    }
+
+    fun verify(key: String): String {
+        Http.get("$BASE/transcript?limit=1", headers(key))
+        return "OK"
+    }
+}

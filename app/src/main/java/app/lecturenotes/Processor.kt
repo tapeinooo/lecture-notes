@@ -244,6 +244,7 @@ object Processor {
                     when (c.provider) {
                         "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
                         "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
+                        "assemblyai" -> AssemblyAI.transcribe(settings.assemblyKey, file, to)
                         "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
                         else -> Gemini.transcribe(
                             settings.geminiKey, c.model, file,

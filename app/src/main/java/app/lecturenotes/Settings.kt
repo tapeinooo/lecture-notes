@@ -51,6 +51,7 @@ class Settings(context: Context) {
     /** OpenRouter（仕上げ・要約の予備。:free のモデル） */
     var openRouterKey by str("openRouterKey", "")
     var deepgramKey by str("deepgramKey", "")
+    var assemblyKey by str("assemblyKey", "")
     var cerebrasKey by str("cerebrasKey", "")
     var geminiKey by str("geminiKey", "")
 

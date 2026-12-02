@@ -20,7 +20,7 @@ data class Cand(val provider: String, val model: String) {
             if (i <= 0) return null
             val p = t.substring(0, i).trim().lowercase()
             val m = t.substring(i + 1).trim()
-            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "cerebras")) return null
+            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "cerebras", "assemblyai")) return null
             return Cand(p, m)
         }
     }
@@ -217,8 +217,9 @@ gemini:gemini-2.5-flash
                     .map { Cand("groq", it) }
                 val m = gem.filter { sttScore(it) > 0 }.sortedByDescending { sttScore(it) }.take(6)
                     .map { Cand("gemini", it.name) }
-                // Groq → Deepgram（無料のクレジット）→ Cloudflare（1日約3.5時間）→ Gemini
-                g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("cloudflare", Cloudflare.WHISPER) + m
+                // Groq → Deepgram・AssemblyAI（登録でもらえる無料分）→ Cloudflare（1日約3.5時間）→ Gemini
+                g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("assemblyai", AssemblyAI.MODEL) +
+                    Cand("cloudflare", Cloudflare.WHISPER) + m
             }
             Role.FAST -> {
                 val gm = gem.filter { it.tier != Tier.GEMMA && fastScore(it) > 0 }.sortedByDescending { fastScore(it) }
@@ -265,6 +266,7 @@ gemini:gemini-2.5-flash
                 "cloudflare" -> st.cfAccountId.isNotBlank() && st.cfToken.isNotBlank()
                 "openrouter" -> st.openRouterKey.isNotBlank()
                 "deepgram" -> st.deepgramKey.isNotBlank()
+                "assemblyai" -> st.assemblyKey.isNotBlank()
                 "cerebras" -> st.cerebrasKey.isNotBlank()
                 else -> false
             }
