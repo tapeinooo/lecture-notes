@@ -265,7 +265,15 @@ gemini:gemini-2.5-flash
         }.let { list ->
             // 自動のときは、無料枠を均等に使う：今日の残りの割合が大きいものから（同じなら元の順）。
             // 遅かったモデルは後ろへ
-            if (st.autoModels) list.sortedWith(compareBy<Cand>({ if (Latency.slow(ctx, role, it)) 1 else 0 }, { -Quota.left(it, role) }))
+            if (st.autoModels) list.sortedWith(
+                compareBy<Cand>(
+                    { if (Latency.slow(ctx, role, it)) 1 else 0 },
+                    // 1時間ごとの枠が、今の時間のうちに使わないと余るもの（使わないと損）を先に
+                    { if (Quota.useThisHour(it, role)) 0 else 1 },
+                    // 残りの割合 × 枠の小ささ（枠の小さいものは質の良いものが多い。毎日戻るので使い切る方が得）
+                    { -Quota.score(it, role) },
+                ),
+            )
             else list.sortedBy { if (Latency.slow(ctx, role, it)) 1 else 0 }
         }
     }
@@ -356,6 +364,40 @@ object Quota {
         else -> null
     }
 
+    /** 1時間ごとの音声の長さの目安（秒）。Groq の Whisper は1時間に30分まで */
+    fun hourlyAudioSec(c: Cand): Double? = if (c.provider == "groq" && c.model.contains("whisper")) 1_800.0 else null
+
+    /**
+     * 1時間ごとの枠が先に効くもの：今の1時間の残りが、今日の残りより少ない（＝この1時間で使わないと、その分は消える）。
+     * そうなら、ほかより先に使う
+     */
+    fun useThisHour(c: Cand, role: Role): Boolean {
+        if (role != Role.STT) return false
+        val hour = hourlyAudioSec(c) ?: return false
+        val hourLeft = hour - Usage.audioLastHour(c.key)
+        if (hourLeft <= 0) return false
+        val dayLeftSec = minOf(
+            (dailyAudioSec(c) ?: Double.MAX_VALUE) - Usage.audioSeconds(c.key),
+            dailyRequests(c)?.let { (it - Usage.get(c.key)) * SEC_PER_REQUEST } ?: Double.MAX_VALUE,
+        )
+        return dayLeftSec > hourLeft
+    }
+
+    private const val SEC_PER_REQUEST = 15.0
+
+    /**
+     * 枠の小ささの重み。1日の枠が小さいものほど大きい（Flash 20回 ≒ 3、OpenRouter 50回 ≒ 2.5、Groq 100回 ≒ 2.2、
+     * Flash-Lite 500回 ≒ 1.3、Gemma ≒ 0.5）。登録でもらえる無料分は毎日戻らないので、急いで使う理由はない（1）
+     */
+    fun weight(c: Cand): Double {
+        if (c.provider == "deepgram" || c.provider == "assemblyai") return 1.0
+        val q = dailyRequests(c)?.toDouble() ?: dailyAudioSec(c)?.let { it / SEC_PER_REQUEST } ?: return 1.0
+        return (1 + 0.5 * kotlin.math.ln(1000.0 / q)).coerceIn(0.5, 3.0)
+    }
+
+    /** 並べる強さ：今日の残りの割合 × 枠の小ささの重み。使い切ったものは 0 */
+    fun score(c: Cand, role: Role): Double = left(c, role) * weight(c)
+
     /** 今日の残りの割合（0〜1） */
     fun left(c: Cand, role: Role): Double {
         var f = 1.0
@@ -413,7 +455,10 @@ object Usage {
     fun add(key: String, audioSeconds: Double = 0.0) {
         rollDay()
         counts[key] = (counts[key] ?: 0) + 1
-        if (audioSeconds > 0) audioSec[key] = (audioSec[key] ?: 0.0) + audioSeconds
+        if (audioSeconds > 0) {
+            audioSec[key] = (audioSec[key] ?: 0.0) + audioSeconds
+            recentAudio.getOrPut(key) { java.util.concurrent.ConcurrentLinkedDeque() }.addLast(System.currentTimeMillis() to audioSeconds)
+        }
         save()
     }
 
@@ -428,6 +473,16 @@ object Usage {
     fun get(key: String): Int {
         rollDay()
         return counts[key] ?: 0
+    }
+
+    /** 直近1時間の音声の長さ（秒。アプリを開き直すと数え直し） */
+    private val recentAudio = ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedDeque<Pair<Long, Double>>>()
+
+    fun audioLastHour(key: String): Double {
+        val q = recentAudio[key] ?: return 0.0
+        val since = System.currentTimeMillis() - 3_600_000L
+        while (true) { val h = q.peekFirst() ?: break; if (h.first < since) q.pollFirst() else break }
+        return q.sumOf { it.second }
     }
 
     /** 名前が prefix で始まるものの、今日の回数の合計（OpenRouter のように全部のモデルで1つの枠のとき） */

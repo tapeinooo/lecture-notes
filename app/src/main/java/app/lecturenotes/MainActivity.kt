@@ -2381,7 +2381,8 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                 Text(
                     "使えるモデルの一覧を取ってきて、役割ごとに合うモデルを選びます。どれか1つを使い切るのではなく、" +
                         "無料枠の「今日の残り」の割合が大きいものから使って、どれも同じくらいずつ減るように分けて使います。" +
-                        "登録でもらえる無料分（Deepgram・AssemblyAI）は、1日30分ぶんを目安にします。",
+                        "1日の枠が小さいもの（質の良いものが多い）ほど、多めに使います。1時間ごとの枠があるもの（Groq の聞き取り）は、" +
+                        "その1時間で使わないと余る分を先に使います。登録でもらえる無料分（Deepgram・AssemblyAI）は、1日30分ぶんを目安にします。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                 )
@@ -2724,6 +2725,7 @@ private fun ModelOrder(st: Settings) {
                     (if (role == Role.STT && Usage.audioSeconds(c.key) > 0) "・%.1f 時間ぶん".format(Usage.audioSeconds(c.key) / 3600) else "") +
                     (Usage.remainingRequests[c.key]?.let { "・あと $it 回" } ?: "") +
                     "・今日の残り約${(Quota.left(c, role) * 100).toInt()}%" +
+                    (if (Quota.useThisHour(c, role)) "・この1時間の枠を先に使う" else "") +
                     (Usage.dailyCap(c.key)?.let { cap -> if (cap == 0) "・無料枠では使えない" else "・1日の上限 約${cap}回" } ?: "") +
                     (Latency.avgMs(context, role, c)?.let { "・平均 %.1f 秒".format(it / 1000.0) + if (Latency.slow(context, role, c)) "（遅いので後回し）" else "" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
