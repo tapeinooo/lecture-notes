@@ -395,37 +395,6 @@ object Deepgram {
     }
 }
 
-/** Cerebras（整形・仕上げ・要約の予備）。クレジットカードなしで使える無料枠がある。OpenAI と同じ形 */
-object Cerebras {
-    private const val BASE = "https://api.cerebras.ai/v1"
-
-    fun chat(key: String, model: String, system: String, user: String, timeoutMs: Int, json: Boolean = true): String {
-        val body = JSONObject().apply {
-            put("model", model)
-            put("temperature", 0.2)
-            if (json) put("response_format", JSONObject().put("type", "json_object"))
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", system))
-                put(JSONObject().put("role", "user").put("content", user))
-            })
-        }
-        val resp = Http.post(
-            "$BASE/chat/completions",
-            mapOf("Authorization" to "Bearer ${key.trim()}"),
-            body.toString().toByteArray(),
-            "application/json",
-            timeoutMs,
-        )
-        return JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
-    }
-
-    fun listModels(key: String): List<String> {
-        val resp = Http.get("$BASE/models", mapOf("Authorization" to "Bearer ${key.trim()}"))
-        val arr = JSONObject(resp).optJSONArray("data") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it).optString("id") }.filter { it.isNotEmpty() }.sorted()
-    }
-}
-
 /**
  * AssemblyAI（聞き取りの予備）。登録でもらえる無料分を使う。日本語は多言語のモデル。
  * 音声を上げる → 文字起こしを頼む → でき上がるまで待つ、の3段階。

@@ -2379,8 +2379,9 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                     Text("自動で選ぶ（おすすめ）", Modifier.padding(start = 8.dp))
                 }
                 Text(
-                    "使えるモデルの一覧を取ってきて、聞き取りは「速くて回数が多いもの」、整形は「頭の良いもの」から順に使います。" +
-                        "制限にかかったら次のモデルへ、制限が戻ればまた上のモデルへ戻ります。",
+                    "使えるモデルの一覧を取ってきて、役割ごとに合うモデルを選びます。どれか1つを使い切るのではなく、" +
+                        "無料枠の「今日の残り」の割合が大きいものから使って、どれも同じくらいずつ減るように分けて使います。" +
+                        "登録でもらえる無料分（Deepgram・AssemblyAI）は、1日30分ぶんを目安にします。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline,
                 )
@@ -2440,7 +2441,6 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
                 )
                 var dgKey by remember { mutableStateOf(st.deepgramKey) }
-                var cbKey by remember { mutableStateOf(st.cerebrasKey) }
                 var aaKey by remember { mutableStateOf(st.assemblyKey) }
                 KeyField("Deepgram の API キー", dgKey, showKeys) { dgKey = it; st.deepgramKey = it.trim() }
                 TextButton(onClick = { uri.openUri("https://console.deepgram.com/signup") }) { Text("Deepgram に登録してキーを作る →") }
@@ -2452,12 +2452,6 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                 TextButton(onClick = { uri.openUri("https://www.assemblyai.com/dashboard/signup") }) { Text("AssemblyAI に登録してキーを作る →") }
                 Text(
                     "聞き取りの予備（Deepgram の次に使う）。登録でもらえる無料分を使います（1時間で約0.15ドル）。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
-                )
-                KeyField("Cerebras の API キー", cbKey, showKeys) { cbKey = it; st.cerebrasKey = it.trim() }
-                TextButton(onClick = { uri.openUri("https://cloud.cerebras.ai/") }) { Text("Cerebras に登録してキーを作る →") }
-                Text(
-                    "整形・仕上げ・要約の予備（無料枠）。入れたら「モデルの一覧を取り直す」を押してください。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
                 )
                 Text(
@@ -2726,9 +2720,10 @@ private fun ModelOrder(st: Settings) {
                 if (m >= 60) "休み（あと${m / 60}時間${m % 60}分）" else "休み（あと${m + 1}分）"
             } else "使える"
             Text(
-                "${i + 1}. ${c.model}（${when (c.provider) { "groq" -> "Groq"; "cloudflare" -> "Cloudflare"; "openrouter" -> "OpenRouter"; "deepgram" -> "Deepgram"; "assemblyai" -> "AssemblyAI"; "cerebras" -> "Cerebras"; else -> "Gemini" }}）　$state・今日 ${Usage.get(c.key)} 回" +
+                "${i + 1}. ${c.model}（${when (c.provider) { "groq" -> "Groq"; "cloudflare" -> "Cloudflare"; "openrouter" -> "OpenRouter"; "deepgram" -> "Deepgram"; "assemblyai" -> "AssemblyAI"; else -> "Gemini" }}）　$state・今日 ${Usage.get(c.key)} 回" +
                     (if (role == Role.STT && Usage.audioSeconds(c.key) > 0) "・%.1f 時間ぶん".format(Usage.audioSeconds(c.key) / 3600) else "") +
                     (Usage.remainingRequests[c.key]?.let { "・あと $it 回" } ?: "") +
+                    "・今日の残り約${(Quota.left(c, role) * 100).toInt()}%" +
                     (Usage.dailyCap(c.key)?.let { cap -> if (cap == 0) "・無料枠では使えない" else "・1日の上限 約${cap}回" } ?: "") +
                     (Latency.avgMs(context, role, c)?.let { "・平均 %.1f 秒".format(it / 1000.0) + if (Latency.slow(context, role, c)) "（遅いので後回し）" else "" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
@@ -2745,10 +2740,6 @@ private fun testKeys(st: Settings): String = buildString {
     }
     if (st.assemblyKey.isNotBlank()) {
         append("AssemblyAI：" + runCatching { AssemblyAI.verify(st.assemblyKey) }.getOrElse { "失敗 ${it.message?.take(120)}" })
-        append("\n")
-    }
-    if (st.cerebrasKey.isNotBlank()) {
-        append("Cerebras：" + runCatching { "OK（モデル ${Cerebras.listModels(st.cerebrasKey).size}個）" }.getOrElse { "失敗 ${it.message?.take(120)}" })
         append("\n")
     }
     if (st.cfToken.isNotBlank()) {

@@ -20,7 +20,7 @@ data class Cand(val provider: String, val model: String) {
             if (i <= 0) return null
             val p = t.substring(0, i).trim().lowercase()
             val m = t.substring(i + 1).trim()
-            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "cerebras", "assemblyai")) return null
+            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "assemblyai")) return null
             return Cand(p, m)
         }
     }
@@ -84,22 +84,15 @@ gemini:gemini-2.5-flash
     fun geminiModels(ctx: Context) = list(ctx, "gemini", DEFAULT_GEMINI)
     fun groqModels(ctx: Context) = list(ctx, "groq", DEFAULT_GROQ)
     fun openRouterModels(ctx: Context) = list(ctx, "openrouter", emptyList())
-    fun cerebrasModels(ctx: Context) = list(ctx, "cerebras", emptyList())
-
-    /** Cerebras で、整形・仕上げに向く大きなモデルを先に */
-    private val CEREBRAS_PREF = listOf("gpt-oss-120b", "qwen-3-235b", "llama-3.3-70b", "qwen-3-32b", "llama-4")
-    private fun cerebrasRanked(ctx: Context) = cerebrasModels(ctx)
-        .filter { id -> CEREBRAS_PREF.any { id.contains(it) } }
-        .sortedBy { id -> CEREBRAS_PREF.indexOfFirst { id.contains(it) } }
 
     /** OpenRouter の :free で、仕上げに向く大きなモデルを先に */
     private val OR_PREF = listOf("deepseek", "qwen3-235b", "kimi", "gpt-oss-120b", "llama-3.3-70b", "llama-4", "gemma-3-27b", "mistral")
 
-    private fun keysHash(st: Settings) = (st.geminiKey + "|" + st.groqKey + "|" + st.openRouterKey + "|" + st.cerebrasKey).hashCode()
+    private fun keysHash(st: Settings) = (st.geminiKey + "|" + st.groqKey + "|" + st.openRouterKey).hashCode()
 
     /** 半日たったか、キーが変わったら取り直す */
     fun needsRefresh(ctx: Context, st: Settings): Boolean {
-        if (st.geminiKey.isBlank() && st.groqKey.isBlank() && st.openRouterKey.isBlank() && st.cerebrasKey.isBlank()) return false
+        if (st.geminiKey.isBlank() && st.groqKey.isBlank() && st.openRouterKey.isBlank()) return false
         val p = prefs(ctx)
         return System.currentTimeMillis() - p.getLong("at", 0) > 12 * 3600_000L || p.getInt("keys", 0) != keysHash(st)
     }
@@ -124,15 +117,6 @@ gemini:gemini-2.5-flash
                 msgs.add("OpenRouter：無料のモデル ${g.size}個")
             } catch (ex: Exception) {
                 msgs.add("OpenRouter：取れません ${ex.message?.take(100)}")
-            }
-        }
-        if (st.cerebrasKey.isNotBlank()) {
-            try {
-                val g = Cerebras.listModels(st.cerebrasKey)
-                e.putString("cerebras", JSONArray(g).toString())
-                msgs.add("Cerebras：${g.size}個")
-            } catch (ex: Exception) {
-                msgs.add("Cerebras：取れません ${ex.message?.take(100)}")
             }
         }
         if (st.groqKey.isNotBlank()) {
@@ -215,9 +199,11 @@ gemini:gemini-2.5-flash
                 val g = groq.filter { it.contains("whisper") && !it.contains("distil") }
                     .sortedBy { if (it == "whisper-large-v3") 0 else if (it.startsWith("whisper-large-v3")) 1 else 2 }
                     .map { Cand("groq", it) }
-                val m = gem.filter { sttScore(it) > 0 }.sortedByDescending { sttScore(it) }.take(6)
+                // Gemini は Flash-Lite だけ（Flash は1日の回数がとても少ないので、仕上げに残す。Lite がなければ Flash も）
+                val gs = gem.filter { sttScore(it) > 0 }.sortedByDescending { sttScore(it) }
+                val m = gs.filter { it.tier == Tier.LITE }.ifEmpty { gs }.take(4)
                     .map { Cand("gemini", it.name) }
-                // Groq → Deepgram・AssemblyAI（登録でもらえる無料分）→ Cloudflare（1日約3.5時間）→ Gemini
+                // 並びは同じ残りの割合のときの順番。実際は Quota で、残りの割合が大きいものから使う
                 g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("assemblyai", AssemblyAI.MODEL) +
                     Cand("cloudflare", Cloudflare.WHISPER) + m
             }
@@ -232,8 +218,7 @@ gemini:gemini-2.5-flash
                 // Flash-Lite（最大2つ）→ Groq（とても速い）→ Gemma。
                 // Flash（Lite でないもの）は1日の回数がとても少ないので、すぐの整形には使わず仕上げに残す
                 val lite = gm.filter { c -> gem.first { it.name == c.model }.tier == Tier.LITE }.take(2)
-                // Cerebras（速い・無料枠あり）は Groq の後ろに
-                lite + gq + cerebrasRanked(ctx).take(2).map { Cand("cerebras", it) } + gemma
+                lite + gq + gemma
             }
             // 仕上げ：頭の良い Gemini から。Gemini が今日の上限に達しても止まらないよう、Groq の大きなモデルを後ろに
             // 仕上げ：Gemini Flash → Gemma → OpenRouter（:free の大きなモデル、1日50回）→ Groq
@@ -242,7 +227,6 @@ gemini:gemini-2.5-flash
                 openRouterModels(ctx)
                     .sortedBy { id -> OR_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
                     .take(3).map { Cand("openrouter", it) } +
-                cerebrasRanked(ctx).take(2).map { Cand("cerebras", it) } +
                 groq.filter { id -> GROQ_EXCLUDE.none { id.contains(it) } }
                     .filter { id -> listOf("kimi-k2", "gpt-oss-120b").any { id.contains(it) } }
                     .sortedBy { id -> GROQ_CHAT_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
@@ -267,7 +251,6 @@ gemini:gemini-2.5-flash
                 "openrouter" -> st.openRouterKey.isNotBlank()
                 "deepgram" -> st.deepgramKey.isNotBlank()
                 "assemblyai" -> st.assemblyKey.isNotBlank()
-                "cerebras" -> st.cerebrasKey.isNotBlank()
                 else -> false
             }
         }.filter { c ->
@@ -279,7 +262,12 @@ gemini:gemini-2.5-flash
                 Mode.GEMINI -> c.provider == "gemini"
                 Mode.LOCAL -> false
             }
-        }.sortedBy { if (Latency.slow(ctx, role, it)) 1 else 0 } // 遅かったモデルは後ろへ（順番は保つ）
+        }.let { list ->
+            // 自動のときは、無料枠を均等に使う：今日の残りの割合が大きいものから（同じなら元の順）。
+            // 遅かったモデルは後ろへ
+            if (st.autoModels) list.sortedWith(compareBy<Cand>({ if (Latency.slow(ctx, role, it)) 1 else 0 }, { -Quota.left(it, role) }))
+            else list.sortedBy { if (Latency.slow(ctx, role, it)) 1 else 0 }
+        }
     }
 }
 
@@ -333,6 +321,57 @@ object Latency {
  * 今日モデルごとに使った量（回数・送った音声の秒数）。日をまたぐと 0 に戻る。アプリを閉じても残す。
  * 無料枠の残りの目安を出すのに使う。
  */
+/**
+ * 無料枠の目安と、今日の残りの割合。自動のモデル選びは、残りの割合が大きいものから使う
+ * （使い切ってから次へ、ではなく、どれも同じくらいの割合で減っていくように分けて使う）。
+ * 登録でもらえる無料分（Deepgram・AssemblyAI）は使い切ると戻らないので、1日に使う分の目安を決めて、その中で分ける
+ * （目安を超えても、ほかが全部休みのときは使う）。
+ */
+object Quota {
+    /** 登録でもらえる無料分を、1日に使う目安（秒） */
+    const val CREDIT_DAILY_SEC = 1_800.0
+
+    /** 1日の回数の目安（null = 回数では数えない）。上限に当たったときの回数を覚えていれば、それを使う */
+    fun dailyRequests(c: Cand): Int? {
+        Usage.dailyCap(c.key)?.takeIf { it > 0 }?.let { return it }
+        val m = c.model.lowercase()
+        return when (c.provider) {
+            "groq" -> 100
+            "gemini" -> when {
+                m.startsWith("gemma") -> 14_000
+                m.contains("flash-lite") -> 500
+                else -> 20
+            }
+            // OpenRouter の :free は、全部のモデルを合わせて1日50回
+            "openrouter" -> 50
+            else -> null
+        }
+    }
+
+    /** 1日の音声の長さの目安（秒）。null = 長さでは数えない */
+    fun dailyAudioSec(c: Cand): Double? = when (c.provider) {
+        "groq" -> Usage.GROQ_WHISPER_DAILY_SEC
+        "cloudflare" -> Cloudflare.DAILY_SEC
+        "deepgram", "assemblyai" -> CREDIT_DAILY_SEC
+        else -> null
+    }
+
+    /** 今日の残りの割合（0〜1） */
+    fun left(c: Cand, role: Role): Double {
+        var f = 1.0
+        dailyRequests(c)?.let { cap ->
+            val used = if (c.provider == "openrouter") Usage.sumPrefix("openrouter:") else Usage.get(c.key)
+            f = minOf(f, (cap - used).toDouble() / cap)
+            // サービスが「あと何回」を教えてくれていれば、それも見る
+            Usage.remainingRequests[c.key]?.let { r -> f = minOf(f, r.toDouble() / cap) }
+        }
+        if (role == Role.STT || c.provider in listOf("cloudflare", "deepgram", "assemblyai")) {
+            dailyAudioSec(c)?.let { cap -> f = minOf(f, (cap - Usage.audioSeconds(c.key)) / cap) }
+        }
+        return f.coerceIn(0.0, 1.0)
+    }
+}
+
 object Usage {
     private const val PREF = "usage"
     private var app: Context? = null
@@ -389,6 +428,12 @@ object Usage {
     fun get(key: String): Int {
         rollDay()
         return counts[key] ?: 0
+    }
+
+    /** 名前が prefix で始まるものの、今日の回数の合計（OpenRouter のように全部のモデルで1つの枠のとき） */
+    fun sumPrefix(prefix: String): Int {
+        rollDay()
+        return counts.filterKeys { it.startsWith(prefix) }.values.sum()
     }
 
     fun audioSeconds(key: String): Double {
