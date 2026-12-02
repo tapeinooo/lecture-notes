@@ -20,7 +20,7 @@ data class Cand(val provider: String, val model: String) {
             if (i <= 0) return null
             val p = t.substring(0, i).trim().lowercase()
             val m = t.substring(i + 1).trim()
-            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter")) return null
+            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "cerebras")) return null
             return Cand(p, m)
         }
     }
@@ -84,15 +84,22 @@ gemini:gemini-2.5-flash
     fun geminiModels(ctx: Context) = list(ctx, "gemini", DEFAULT_GEMINI)
     fun groqModels(ctx: Context) = list(ctx, "groq", DEFAULT_GROQ)
     fun openRouterModels(ctx: Context) = list(ctx, "openrouter", emptyList())
+    fun cerebrasModels(ctx: Context) = list(ctx, "cerebras", emptyList())
+
+    /** Cerebras で、整形・仕上げに向く大きなモデルを先に */
+    private val CEREBRAS_PREF = listOf("gpt-oss-120b", "qwen-3-235b", "llama-3.3-70b", "qwen-3-32b", "llama-4")
+    private fun cerebrasRanked(ctx: Context) = cerebrasModels(ctx)
+        .filter { id -> CEREBRAS_PREF.any { id.contains(it) } }
+        .sortedBy { id -> CEREBRAS_PREF.indexOfFirst { id.contains(it) } }
 
     /** OpenRouter の :free で、仕上げに向く大きなモデルを先に */
     private val OR_PREF = listOf("deepseek", "qwen3-235b", "kimi", "gpt-oss-120b", "llama-3.3-70b", "llama-4", "gemma-3-27b", "mistral")
 
-    private fun keysHash(st: Settings) = (st.geminiKey + "|" + st.groqKey + "|" + st.openRouterKey).hashCode()
+    private fun keysHash(st: Settings) = (st.geminiKey + "|" + st.groqKey + "|" + st.openRouterKey + "|" + st.cerebrasKey).hashCode()
 
     /** 半日たったか、キーが変わったら取り直す */
     fun needsRefresh(ctx: Context, st: Settings): Boolean {
-        if (st.geminiKey.isBlank() && st.groqKey.isBlank() && st.openRouterKey.isBlank()) return false
+        if (st.geminiKey.isBlank() && st.groqKey.isBlank() && st.openRouterKey.isBlank() && st.cerebrasKey.isBlank()) return false
         val p = prefs(ctx)
         return System.currentTimeMillis() - p.getLong("at", 0) > 12 * 3600_000L || p.getInt("keys", 0) != keysHash(st)
     }
@@ -117,6 +124,15 @@ gemini:gemini-2.5-flash
                 msgs.add("OpenRouter：無料のモデル ${g.size}個")
             } catch (ex: Exception) {
                 msgs.add("OpenRouter：取れません ${ex.message?.take(100)}")
+            }
+        }
+        if (st.cerebrasKey.isNotBlank()) {
+            try {
+                val g = Cerebras.listModels(st.cerebrasKey)
+                e.putString("cerebras", JSONArray(g).toString())
+                msgs.add("Cerebras：${g.size}個")
+            } catch (ex: Exception) {
+                msgs.add("Cerebras：取れません ${ex.message?.take(100)}")
             }
         }
         if (st.groqKey.isNotBlank()) {
@@ -201,8 +217,8 @@ gemini:gemini-2.5-flash
                     .map { Cand("groq", it) }
                 val m = gem.filter { sttScore(it) > 0 }.sortedByDescending { sttScore(it) }.take(6)
                     .map { Cand("gemini", it.name) }
-                // Groq → Cloudflare（1日約3.5時間）→ Gemini
-                g + Cand("cloudflare", Cloudflare.WHISPER) + m
+                // Groq → Deepgram（無料のクレジット）→ Cloudflare（1日約3.5時間）→ Gemini
+                g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("cloudflare", Cloudflare.WHISPER) + m
             }
             Role.FAST -> {
                 val gm = gem.filter { it.tier != Tier.GEMMA && fastScore(it) > 0 }.sortedByDescending { fastScore(it) }
@@ -215,7 +231,8 @@ gemini:gemini-2.5-flash
                 // Flash-Lite（最大2つ）→ Groq（とても速い）→ Gemma。
                 // Flash（Lite でないもの）は1日の回数がとても少ないので、すぐの整形には使わず仕上げに残す
                 val lite = gm.filter { c -> gem.first { it.name == c.model }.tier == Tier.LITE }.take(2)
-                lite + gq + gemma
+                // Cerebras（速い・無料枠あり）は Groq の後ろに
+                lite + gq + cerebrasRanked(ctx).take(2).map { Cand("cerebras", it) } + gemma
             }
             // 仕上げ：頭の良い Gemini から。Gemini が今日の上限に達しても止まらないよう、Groq の大きなモデルを後ろに
             // 仕上げ：Gemini Flash → Gemma → OpenRouter（:free の大きなモデル、1日50回）→ Groq
@@ -224,6 +241,7 @@ gemini:gemini-2.5-flash
                 openRouterModels(ctx)
                     .sortedBy { id -> OR_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
                     .take(3).map { Cand("openrouter", it) } +
+                cerebrasRanked(ctx).take(2).map { Cand("cerebras", it) } +
                 groq.filter { id -> GROQ_EXCLUDE.none { id.contains(it) } }
                     .filter { id -> listOf("kimi-k2", "gpt-oss-120b").any { id.contains(it) } }
                     .sortedBy { id -> GROQ_CHAT_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
@@ -246,6 +264,8 @@ gemini:gemini-2.5-flash
                 "gemini" -> st.geminiKey.isNotBlank()
                 "cloudflare" -> st.cfAccountId.isNotBlank() && st.cfToken.isNotBlank()
                 "openrouter" -> st.openRouterKey.isNotBlank()
+                "deepgram" -> st.deepgramKey.isNotBlank()
+                "cerebras" -> st.cerebrasKey.isNotBlank()
                 else -> false
             }
         }.filter { c ->
@@ -388,13 +408,22 @@ object Usage {
         return if (p.contains("cap:$key")) p.getInt("cap:$key", 0) else null
     }
 
-    /** Groq の Whisper の、1日に文字起こしできる音声の長さの目安（秒）。無料枠の目安 */
-    const val GROQ_WHISPER_DAILY_SEC = 28_800.0
+    /**
+     * Groq の Whisper の無料枠（2026/12/14 から、モデルごと）：1日に音声2時間・100回まで。
+     * 1回は約15秒なので、実際は回数の方が先に尽きる（1日約25分）
+     */
+    const val GROQ_WHISPER_DAILY_SEC = 7_200.0
+    const val GROQ_DAILY_REQUESTS = 100
+    private const val SEC_PER_CHUNK = 15.0
 
     /** 今日あと何時間ぶん、Groq で文字起こしできそうか（モデルごとの合計） */
     fun cloudflareHoursLeft(): Double =
         (Cloudflare.DAILY_SEC - audioSeconds("cloudflare:${Cloudflare.WHISPER}")).coerceAtLeast(0.0) / 3600.0
 
     fun groqHoursLeft(models: List<String>): Double =
-        models.sumOf { m -> (GROQ_WHISPER_DAILY_SEC - audioSeconds("groq:$m")).coerceAtLeast(0.0) } / 3600.0
+        models.sumOf { m ->
+            val byAudio = GROQ_WHISPER_DAILY_SEC - audioSeconds("groq:$m")
+            val byCount = (GROQ_DAILY_REQUESTS - get("groq:$m")) * SEC_PER_CHUNK
+            minOf(byAudio, byCount).coerceAtLeast(0.0)
+        } / 3600.0
 }

@@ -150,6 +150,7 @@ object SoundTest {
             val text = when (provider) {
                 "groq" -> Groq.transcribe(st.groqKey, c.model, file, Glossary.whisperPrompt(Glossary.load(context)), 40_000)
                 "cloudflare" -> Cloudflare.transcribe(st.cfAccountId, st.cfToken, file, Glossary.whisperPrompt(Glossary.load(context)), 60_000)
+                "deepgram" -> Deepgram.transcribe(st.deepgramKey, c.model, file, emptyList(), 60_000)
                 else -> Gemini.transcribe(st.geminiKey, c.model, file, GEMINI_PROMPT, 60_000)
             }
             Usage.add(c.key, 10.0)
@@ -216,9 +217,11 @@ fun SoundTestScreen(onBack: () -> Unit) {
                             val g = SoundTest.transcribe(context, "groq", r.file)
                             val m = SoundTest.transcribe(context, "gemini", r.file)
                             val cf = if (st.cfToken.isNotBlank() && st.cfAccountId.isNotBlank()) SoundTest.transcribe(context, "cloudflare", r.file) else null
+                            val dg = if (st.deepgramKey.isNotBlank()) SoundTest.transcribe(context, "deepgram", r.file) else null
                             texts = listOfNotNull(
                                 "端末内" to r.localText.ifEmpty { "（文字になりませんでした）" }, "Groq" to g, "Gemini" to m,
                                 cf?.let { "Cloudflare" to it },
+                                dg?.let { "Deepgram" to it },
                             )
                         } catch (e: Exception) {
                             error = e.message ?: "失敗しました"

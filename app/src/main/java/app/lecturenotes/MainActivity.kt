@@ -2439,6 +2439,20 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                     "仕上げ・要約の予備（無料のモデルを1日50回）。入れたら「モデルの一覧を取り直す」を押してください。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
                 )
+                var dgKey by remember { mutableStateOf(st.deepgramKey) }
+                var cbKey by remember { mutableStateOf(st.cerebrasKey) }
+                KeyField("Deepgram の API キー", dgKey, showKeys) { dgKey = it; st.deepgramKey = it.trim() }
+                TextButton(onClick = { uri.openUri("https://console.deepgram.com/signup") }) { Text("Deepgram に登録してキーを作る →") }
+                Text(
+                    "聞き取りの予備（Groq の次に使う）。登録でもらえる無料のクレジットを使います（使い切ったら終わり。1時間で約0.3ドル）。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+                )
+                KeyField("Cerebras の API キー", cbKey, showKeys) { cbKey = it; st.cerebrasKey = it.trim() }
+                TextButton(onClick = { uri.openUri("https://cloud.cerebras.ai/") }) { Text("Cerebras に登録してキーを作る →") }
+                Text(
+                    "整形・仕上げ・要約の予備（無料枠）。入れたら「モデルの一覧を取り直す」を押してください。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+                )
                 Text(
                     "※ 無料枠では、送った音声や文章がサービスの改善に使われることがあります。",
                     style = MaterialTheme.typography.bodySmall,
@@ -2705,7 +2719,7 @@ private fun ModelOrder(st: Settings) {
                 if (m >= 60) "休み（あと${m / 60}時間${m % 60}分）" else "休み（あと${m + 1}分）"
             } else "使える"
             Text(
-                "${i + 1}. ${c.model}（${when (c.provider) { "groq" -> "Groq"; "cloudflare" -> "Cloudflare"; "openrouter" -> "OpenRouter"; else -> "Gemini" }}）　$state・今日 ${Usage.get(c.key)} 回" +
+                "${i + 1}. ${c.model}（${when (c.provider) { "groq" -> "Groq"; "cloudflare" -> "Cloudflare"; "openrouter" -> "OpenRouter"; "deepgram" -> "Deepgram"; "cerebras" -> "Cerebras"; else -> "Gemini" }}）　$state・今日 ${Usage.get(c.key)} 回" +
                     (if (role == Role.STT && Usage.audioSeconds(c.key) > 0) "・%.1f 時間ぶん".format(Usage.audioSeconds(c.key) / 3600) else "") +
                     (Usage.remainingRequests[c.key]?.let { "・あと $it 回" } ?: "") +
                     (Usage.dailyCap(c.key)?.let { cap -> if (cap == 0) "・無料枠では使えない" else "・1日の上限 約${cap}回" } ?: "") +
@@ -2718,6 +2732,14 @@ private fun ModelOrder(st: Settings) {
 }
 
 private fun testKeys(st: Settings): String = buildString {
+    if (st.deepgramKey.isNotBlank()) {
+        append("Deepgram：" + runCatching { Deepgram.verify(st.deepgramKey) }.getOrElse { "失敗 ${it.message?.take(120)}" })
+        append("\n")
+    }
+    if (st.cerebrasKey.isNotBlank()) {
+        append("Cerebras：" + runCatching { "OK（モデル ${Cerebras.listModels(st.cerebrasKey).size}個）" }.getOrElse { "失敗 ${it.message?.take(120)}" })
+        append("\n")
+    }
     if (st.cfToken.isNotBlank()) {
         append("Cloudflare：" + runCatching { Cloudflare.verify(st.cfToken) }.getOrElse { "失敗 ${it.message?.take(120)}" })
         if (st.cfAccountId.isBlank()) append("（アカウント ID がありません）")

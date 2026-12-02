@@ -361,3 +361,67 @@ object OpenRouter {
             .map { it.optString("id") }
     }
 }
+
+/**
+ * Deepgram（聞き取りの予備）。登録するとクレジットカードなしで無料のクレジットがもらえる（使い切ったら終わり）。
+ * 日本語は nova-3（受け付けなければ nova-2）。用語集の語を keyterm（語句のヒント）として渡す。
+ */
+object Deepgram {
+    private const val BASE = "https://api.deepgram.com/v1"
+    val MODELS = listOf("nova-3", "nova-2")
+
+    fun transcribe(key: String, model: String, audio: File, keyterms: List<String>, timeoutMs: Int): String {
+        val q = StringBuilder("$BASE/listen?model=$model&language=ja&smart_format=true&punctuate=true")
+        if (model.startsWith("nova-3")) {
+            keyterms.filter { it.length in 2..20 }.take(30).forEach { q.append("&keyterm=").append(URLEncoder.encode(it, "UTF-8")) }
+        }
+        val resp = Http.post(q.toString(), mapOf("Authorization" to "Token ${key.trim()}"), audio.readBytes(), Audio.mime(audio), timeoutMs)
+        val t = JSONObject(resp).optJSONObject("results")?.optJSONArray("channels")?.optJSONObject(0)
+            ?.optJSONArray("alternatives")?.optJSONObject(0)?.optString("transcript") ?: ""
+        return joinJa(t)
+    }
+
+    /** 日本語の文字の間に入る空白を消す（Deepgram は語の間に空白を入れて返す） */
+    fun joinJa(t: String): String =
+        t.replace(Regex("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。！？「」])\\s+(?=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}ー、。！？「」\\d])"), "")
+            .replace(Regex("(?<=\\d)\\s+(?=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}])"), "")
+            .trim()
+
+    /** キーを確かめる（使えるプロジェクトがあれば OK） */
+    fun verify(key: String): String {
+        val j = JSONObject(Http.get("$BASE/projects", mapOf("Authorization" to "Token ${key.trim()}")))
+        val n = j.optJSONArray("projects")?.length() ?: 0
+        return if (n > 0) "OK" else "キーは使えますが、プロジェクトがありません"
+    }
+}
+
+/** Cerebras（整形・仕上げ・要約の予備）。クレジットカードなしで使える無料枠がある。OpenAI と同じ形 */
+object Cerebras {
+    private const val BASE = "https://api.cerebras.ai/v1"
+
+    fun chat(key: String, model: String, system: String, user: String, timeoutMs: Int, json: Boolean = true): String {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.2)
+            if (json) put("response_format", JSONObject().put("type", "json_object"))
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+        }
+        val resp = Http.post(
+            "$BASE/chat/completions",
+            mapOf("Authorization" to "Bearer ${key.trim()}"),
+            body.toString().toByteArray(),
+            "application/json",
+            timeoutMs,
+        )
+        return JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+    }
+
+    fun listModels(key: String): List<String> {
+        val resp = Http.get("$BASE/models", mapOf("Authorization" to "Bearer ${key.trim()}"))
+        val arr = JSONObject(resp).optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).map { arr.getJSONObject(it).optString("id") }.filter { it.isNotEmpty() }.sorted()
+    }
+}

@@ -244,6 +244,7 @@ object Processor {
                     when (c.provider) {
                         "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
                         "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
+                        "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
                         else -> Gemini.transcribe(
                             settings.geminiKey, c.model, file,
                             if (s.isTalk) Prompts.sttTalk(glossary, s, seg) else Prompts.stt(glossary, s, seg), to,
@@ -380,6 +381,7 @@ object Processor {
                 val out = timed(c, Role.FAST) { to ->
                     when (c.provider) {
                         "groq" -> Groq.chat(settings.groqKey, c.model, system, user, fast = true, timeoutMs = to)
+                        "cerebras" -> Cerebras.chat(settings.cerebrasKey, c.model, system, user, to)
                         else -> Gemini.text(settings.geminiKey, c.model, system, user, fast = true, timeoutMs = to)
                     }
                 }
@@ -579,6 +581,7 @@ object Processor {
                     when (c.provider) {
                         "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to, json = false)
                         "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
+                        "cerebras" -> Cerebras.chat(st.cerebrasKey, c.model, system, user, to, json = false)
                         else -> Gemini.generate(
                             st.geminiKey, c.model, system,
                             org.json.JSONArray().put(org.json.JSONObject().put("text", user)), json = false, timeoutMs = to,
@@ -660,6 +663,7 @@ object Processor {
                         when (c.provider) {
                             "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to)
                             "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
+                            "cerebras" -> Cerebras.chat(st.cerebrasKey, c.model, system, user, to)
                             else -> Gemini.text(st.geminiKey, c.model, system, user, fast = false, timeoutMs = to)
                         }
                     }
