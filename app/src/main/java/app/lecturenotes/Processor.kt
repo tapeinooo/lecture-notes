@@ -248,7 +248,11 @@ object Processor {
                         "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
                         else -> Gemini.transcribe(
                             settings.geminiKey, c.model, file,
-                            if (s.isTalk) Prompts.sttTalk(glossary, s, seg) else Prompts.stt(glossary, s, seg), to,
+                            when {
+                                s.isTalk -> Prompts.sttTalk(glossary, s, seg)
+                                s.isDiscussion -> Prompts.stt(glossary, s, seg) + Prompts.membersNote(app)
+                                else -> Prompts.stt(glossary, s, seg)
+                            }, to,
                         )
                     }
                 }
@@ -372,7 +376,11 @@ object Processor {
         val firstIdx = s.segments.indexOfFirst { it.index == batch.first().index }
         val context = if (s.isTalk) Talk.previous(s, batch.first().index, 300) else s.segments.take(firstIdx.coerceAtLeast(0))
             .mapNotNull { displayText(it) }.joinToString("").takeLast(300)
-        val system = if (s.isTalk) Prompts.formatSystemTalk(glossary, compact = true) else Prompts.formatSystem(glossary, compact = true)
+        val system = when {
+            s.isTalk -> Prompts.formatSystemTalk(glossary, compact = true)
+            s.isDiscussion -> Prompts.formatSystemDiscussion(glossary, compact = true, members = Members.load(app))
+            else -> Prompts.formatSystem(glossary, compact = true)
+        }
         val user = Prompts.formatUser(context, batch.map { it.raw ?: "" }, Marker.keep(batch), s, voiceHints(s, batch))
 
         for (c in usable(Role.FAST)) {
@@ -652,7 +660,8 @@ object Processor {
                 val ctxLen = if (c.provider == "groq") 300 else 800
                 val context = if (s.isTalk) Talk.previous(s, batch.first().index, ctxLen) else s.segments.take(firstIdx.coerceAtLeast(0))
                     .mapNotNull { displayText(it) }.joinToString("").takeLast(ctxLen)
-                val system = if (s.isTalk) Prompts.formatSystemTalk(glossary, compact = c.provider == "groq")
+                val system = if (s.isDiscussion) Prompts.formatSystemDiscussion(glossary, compact = c.provider == "groq", members = Members.load(app))
+                else if (s.isTalk) Prompts.formatSystemTalk(glossary, compact = c.provider == "groq")
                 else Prompts.formatSystem(glossary, compact = c.provider == "groq")
                 val user = Prompts.formatUser(context, batch.map { it.raw ?: "" }, Marker.keep(batch), s, voiceHints(s, batch))
                 polishStatus.value = "${c.model} で仕上げ中（${fmtClock(batch.first().startMs)}〜、${batch.size}区間）"
@@ -742,7 +751,9 @@ object Prompts {
      */
     fun whisper(glossary: String, s: Session, seg: Segment): String {
         val fixed = s.corrections.takeLast(20).map { it.substringAfter('→') }
-        val head = if (fixed.isEmpty()) "" else fixed.joinToString("、") + "、"
+        // 討議：成員の姓を先に（「田中兄弟」と呼ばれる名前の聞き間違いを減らす）
+        val names = if (s.isDiscussion) Members.surnames(Members.load(App.instance), 80).let { if (it.isEmpty()) "" else "$it、" } else ""
+        val head = names + if (fixed.isEmpty()) "" else fixed.joinToString("、") + "、"
         val prev = previousText(s, seg, 90)
         val terms = (head + Glossary.whisperPrompt(glossary)).take(if (prev.isEmpty()) 220 else 130)
         return if (prev.isEmpty()) terms else "$terms\n$prev"
@@ -787,6 +798,25 @@ ${Talk.previous(s, seg.index, 300).let { if (it.isEmpty()) "" else "直前の内
     }
 
     /** 会話の整形の決まった部分 */
+    /** 討議：Gemini の聞き取りに足す、成員の名前 */
+    fun membersNote(ctx: android.content.Context): String {
+        val m = Members.load(ctx)
+        return if (m.isEmpty()) "" else "\n\nこれは討議（司会者が質問し、成員が注解する）の録音です。成員の名前（呼ばれたときの聞き取りの参考）：" + Members.forPrompt(m)
+    }
+
+    /** 討議の整形：司会者の話はそのまま、注解は行の頭に名前（呼ばれた名前。分からなければ「注解」） */
+    fun formatSystemDiscussion(glossary: String, compact: Boolean, members: List<String>) =
+        formatSystem(glossary, compact) + """
+
+討議の決まり（上の規則に加えて）：
+A. これは討議（司会者が質問し、会衆の成員が手を挙げて注解するプログラム）の書き起こしです。
+B. 司会者の話（質問・聖句の朗読の指示・まとめ）は、話し手を付けずにそのまま書いてください。
+C. 司会者が名前を呼んだ（「では田中兄弟」「はい、佐藤姉妹」など）あとに続く注解は、新しい行にして、行の頭に「田中兄弟：」のように、呼ばれた呼び方で話し手を付けてください。注解が終わって司会者の話に戻ったら、また新しい行にしてください。
+D. 名前を呼ばれずに始まった注解は、行の頭に「注解：」と付けてください。だれの注解か分からないときに名前を作らないでください。
+E. 名前は、次の成員の名前と同じ書き方にしてください（聞き間違いと思われる名前は、近い名前に直す）：
+${if (members.isEmpty()) "（名前の一覧はありません）" else Members.forPrompt(members)}
+""".trimEnd()
+
     fun formatSystemTalk(glossary: String, compact: Boolean) = """
 あなたは日本語の会話の書き起こしを整える編集者です。会話はエホバの証人の仲間どうしの話し合いなどです。
 

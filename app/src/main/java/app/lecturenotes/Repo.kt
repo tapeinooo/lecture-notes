@@ -70,6 +70,9 @@ data class Session(
     /** ラベル「会話」が付いていれば会話モード */
     val isTalk: Boolean get() = Talk.LABEL in labels
 
+    /** ラベル「討議」：司会者の質問と、成員の注解（行の頭に名前） */
+    val isDiscussion: Boolean get() = Members.LABEL in labels && !isTalk
+
     /** 画面に出すタイトル（まだなければ録音日時） */
     val shownTitle: String get() = title.ifBlank { fmtDate(startedAt) }
 }
@@ -78,7 +81,7 @@ data class Session(
 fun autoTitle(s: Session): String? {
     val text = s.segments.asSequence()
         .filter { !it.silent && it.rawEngine != "local" && it.rawEngine != "error" }
-        .mapNotNull { displayText(it)?.let { t -> if (s.isTalk) Talk.SPEAKER.replace(t, "") else t }?.trim() }
+        .mapNotNull { displayText(it)?.let { t -> if (s.isTalk || s.isDiscussion) Talk.SPEAKER.replace(t, "") else t }?.trim() }
         .filter { it.isNotEmpty() }
         .take(3).joinToString("")
         .replace(Regex("\\s+"), " ").trim()

@@ -949,7 +949,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 ParaView(
                     para, editing?.first, if (searching) query else "",
                     playing = playingHere && playRow?.first == i,
-                    talk = s.isTalk,
+                    talk = s.isTalk || s.isDiscussion,
                     onSpeaker = { renaming = it },
                     onEdit = { g, cursor -> editCursorY = null; editState = EditState(g.index, displayText(g) ?: "", cursor) },
                     onMark = { Marker.toggleWhole(id, it.index) },
@@ -2473,6 +2473,9 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                     Section("用語集")
                 OutlinedButton(onClick = onGlossary) { Text("用語集を編集する") }
 
+                Section("成員の名前（討議）")
+                MembersSettings()
+
                 Section("Google ドライブに控え")
                 DriveBackupSettings()
 
@@ -2564,6 +2567,47 @@ private fun DriveBackupSettings() {
         }
     }
     Text("合言葉：${Backup.token(context)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+}
+
+/** 成員の名前：ラベル「討議」の記録で、注解した人の名前を聞き取り・整形に使う。スマホの中だけに置く */
+@Composable
+private fun MembersSettings() {
+    val context = LocalContext.current
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    var text by remember { mutableStateOf(Members.load(context).joinToString("\n")) }
+    var msg by remember { mutableStateOf("") }
+    val count = text.lines().count { it.isNotBlank() }
+    Text(
+        "ラベル「討議」の記録で使います。司会者が「田中兄弟」と呼んだあとの注解に名前を付け、名前の聞き間違いを直します。" +
+            "野外奉仕グループ成員表を、表ごとコピーして「📋 貼り付けから取り出す」を押すと、名前だけを取り出します。" +
+            "グループの名前（地名）などが混ざったら、消してから ✓ で保存してください。名前はこのスマホの中だけに置きます。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+    )
+    OutlinedTextField(
+        value = text, onValueChange = { text = it; msg = "" },
+        label = { Text("1行に1人（$count 人）") },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+            val got = Members.parse(clip.getText()?.text ?: "")
+            if (got.isEmpty()) msg = "貼り付けられる名前がありません（先に表をコピーしてください）"
+            else {
+                val cur = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val add = got.filter { it !in cur }
+                text = (cur + add).joinToString("\n")
+                msg = "${add.size} 人を足しました。確かめて ✓ で保存してください"
+            }
+        }) { Text("📋 貼り付けから取り出す") }
+        Spacer(Modifier.weight(1f))
+        OkBtn(desc = "保存") {
+            Members.save(context, text.lines())
+            text = Members.load(context).joinToString("\n")
+            msg = "保存しました（${Members.load(context).size} 人）"
+        }
+    }
+    if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall)
 }
 
 /** Claude に読ませるための控え：自分だけの非公開の GitHub リポジトリに文章を送る */

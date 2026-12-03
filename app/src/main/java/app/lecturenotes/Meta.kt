@@ -6,7 +6,7 @@ import org.json.JSONArray
 
 /** 話し手の候補とラベルの一覧（すべての記録で共通） */
 object Meta {
-    val DEFAULT_LABELS = listOf("集会", "講演", "大会", "会話", "その他")
+    val DEFAULT_LABELS = listOf("集会", "講演", "大会", "討議", "会話", "その他")
 
     private const val PREF = "meta"
 
@@ -42,6 +42,17 @@ object Meta {
                 write("labels", l)
             }
             pref.edit().putBoolean("addedTalkLabel", true).apply()
+        }
+        // 「討議」も同じように1回だけ足す
+        if (!pref.getBoolean("addedDiscussionLabel", false)) {
+            if ("討議" !in labels.value) {
+                val l = labels.value.toMutableList()
+                val at = l.indexOf("会話").let { if (it < 0) l.indexOf("その他") else it }.let { if (it < 0) l.size else it }
+                l.add(at, "討議")
+                labels.value = l
+                write("labels", l)
+            }
+            pref.edit().putBoolean("addedDiscussionLabel", true).apply()
         }
     }
 
