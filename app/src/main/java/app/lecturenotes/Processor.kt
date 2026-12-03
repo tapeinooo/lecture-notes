@@ -245,7 +245,6 @@ object Processor {
                         "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
                         "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
                         "assemblyai" -> AssemblyAI.transcribe(settings.assemblyKey, file, to)
-                        "mistral" -> Mistral.transcribe(settings.mistralKey, c.model, file, to)
                         "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
                         else -> Gemini.transcribe(
                             settings.geminiKey, c.model, file,
@@ -383,7 +382,6 @@ object Processor {
                 val out = timed(c, Role.FAST) { to ->
                     when (c.provider) {
                         "groq" -> Groq.chat(settings.groqKey, c.model, system, user, fast = true, timeoutMs = to)
-                        "mistral" -> Mistral.chat(settings.mistralKey, c.model, system, user, to)
                         else -> Gemini.text(settings.geminiKey, c.model, system, user, fast = true, timeoutMs = to)
                     }
                 }
@@ -583,7 +581,6 @@ object Processor {
                     when (c.provider) {
                         "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to, json = false)
                         "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
-                        "mistral" -> Mistral.chat(st.mistralKey, c.model, system, user, to, json = false)
                         else -> Gemini.generate(
                             st.geminiKey, c.model, system,
                             org.json.JSONArray().put(org.json.JSONObject().put("text", user)), json = false, timeoutMs = to,
@@ -665,7 +662,6 @@ object Processor {
                         when (c.provider) {
                             "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to)
                             "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
-                            "mistral" -> Mistral.chat(st.mistralKey, c.model, system, user, to)
                             else -> Gemini.text(st.geminiKey, c.model, system, user, fast = false, timeoutMs = to)
                         }
                     }

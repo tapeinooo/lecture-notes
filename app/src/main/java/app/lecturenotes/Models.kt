@@ -20,7 +20,7 @@ data class Cand(val provider: String, val model: String) {
             if (i <= 0) return null
             val p = t.substring(0, i).trim().lowercase()
             val m = t.substring(i + 1).trim()
-            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "assemblyai", "mistral")) return null
+            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "assemblyai")) return null
             return Cand(p, m)
         }
     }
@@ -205,7 +205,7 @@ gemini:gemini-2.5-flash
                     .map { Cand("gemini", it.name) }
                 // 並びは同じ残りの割合のときの順番。実際は Quota で、残りの割合が大きいものから使う
                 g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("assemblyai", AssemblyAI.MODEL) +
-                    Cand("mistral", Mistral.STT) + Cand("cloudflare", Cloudflare.WHISPER) + m
+                    Cand("cloudflare", Cloudflare.WHISPER) + m
             }
             Role.FAST -> {
                 val gm = gem.filter { it.tier != Tier.GEMMA && fastScore(it) > 0 }.sortedByDescending { fastScore(it) }
@@ -218,7 +218,7 @@ gemini:gemini-2.5-flash
                 // Flash-Lite（最大2つ）→ Groq（とても速い）→ Gemma。
                 // Flash（Lite でないもの）は1日の回数がとても少ないので、すぐの整形には使わず仕上げに残す
                 val lite = gm.filter { c -> gem.first { it.name == c.model }.tier == Tier.LITE }.take(2)
-                lite + gq + Cand("mistral", Mistral.FAST) + gemma
+                lite + gq + gemma
             }
             // 仕上げ：頭の良い Gemini から。Gemini が今日の上限に達しても止まらないよう、Groq の大きなモデルを後ろに
             // 仕上げ：Gemini Flash → Gemma → OpenRouter（:free の大きなモデル、1日50回）→ Groq
@@ -227,7 +227,6 @@ gemini:gemini-2.5-flash
                 openRouterModels(ctx)
                     .sortedBy { id -> OR_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
                     .take(3).map { Cand("openrouter", it) } +
-                Mistral.POLISH.map { Cand("mistral", it) } +
                 groq.filter { id -> GROQ_EXCLUDE.none { id.contains(it) } }
                     .filter { id -> listOf("kimi-k2", "gpt-oss-120b").any { id.contains(it) } }
                     .sortedBy { id -> GROQ_CHAT_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
@@ -252,7 +251,6 @@ gemini:gemini-2.5-flash
                 "openrouter" -> st.openRouterKey.isNotBlank()
                 "deepgram" -> st.deepgramKey.isNotBlank()
                 "assemblyai" -> st.assemblyKey.isNotBlank()
-                "mistral" -> st.mistralKey.isNotBlank()
                 else -> false
             }
         }.filter { c ->
@@ -352,8 +350,6 @@ object Quota {
             }
             // OpenRouter の :free は、全部のモデルを合わせて1日50回
             "openrouter" -> 50
-            // Mistral の無料の上限は公表されていないので、控えめな目安
-            "mistral" -> 200
             else -> null
         }
     }
