@@ -52,6 +52,7 @@ class Settings(context: Context) {
     var openRouterKey by str("openRouterKey", "")
     var deepgramKey by str("deepgramKey", "")
     var assemblyKey by str("assemblyKey", "")
+    var mistralKey by str("mistralKey", "")
     var geminiKey by str("geminiKey", "")
 
     /** モデルを自動で選ぶ（一覧を取ってきて役割ごとに順番を付ける） */

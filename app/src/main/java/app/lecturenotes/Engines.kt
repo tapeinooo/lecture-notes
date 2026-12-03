@@ -432,3 +432,61 @@ object AssemblyAI {
         return "OK"
     }
 }
+
+/**
+ * Mistral（聞き取りの Voxtral と、整形・仕上げ・要約の予備）。OpenAI と同じ形。
+ * 無料のプランでは API が 402 で断られることがある（そのときは自動でほかへ回す）。
+ */
+object Mistral {
+    private const val BASE = "https://api.mistral.ai/v1"
+    const val STT = "voxtral-mini-latest"
+    const val FAST = "mistral-small-latest"
+    val POLISH = listOf("mistral-large-latest", "mistral-medium-latest")
+
+    fun transcribe(key: String, model: String, audio: File, timeoutMs: Int): String {
+        val boundary = "----tapeinote${System.nanoTime()}"
+        val out = ByteArrayOutputStream()
+        fun field(name: String, value: String) {
+            out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+        }
+        field("model", model)
+        field("language", "ja")
+        out.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${audio.name}\"\r\nContent-Type: ${Audio.mime(audio)}\r\n\r\n".toByteArray())
+        out.write(audio.readBytes())
+        out.write("\r\n--$boundary--\r\n".toByteArray())
+        val resp = Http.post(
+            "$BASE/audio/transcriptions",
+            mapOf("Authorization" to "Bearer ${key.trim()}"),
+            out.toByteArray(),
+            "multipart/form-data; boundary=$boundary",
+            timeoutMs,
+        )
+        return JSONObject(resp).optString("text").trim()
+    }
+
+    fun chat(key: String, model: String, system: String, user: String, timeoutMs: Int, json: Boolean = true): String {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.2)
+            if (json) put("response_format", JSONObject().put("type", "json_object"))
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+        }
+        val resp = Http.post(
+            "$BASE/chat/completions",
+            mapOf("Authorization" to "Bearer ${key.trim()}"),
+            body.toString().toByteArray(),
+            "application/json",
+            timeoutMs,
+        )
+        return JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+    }
+
+    /** キーを確かめる（実際に短い文を1回頼む。無料のプランで API が使えないときは 402） */
+    fun verify(key: String): String {
+        val out = chat(key, FAST, "返事は「OK」だけ。", "テスト", 30_000, json = false)
+        return "OK（${out.trim().take(20)}）"
+    }
+}

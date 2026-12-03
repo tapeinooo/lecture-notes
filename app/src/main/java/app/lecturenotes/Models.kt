@@ -20,7 +20,7 @@ data class Cand(val provider: String, val model: String) {
             if (i <= 0) return null
             val p = t.substring(0, i).trim().lowercase()
             val m = t.substring(i + 1).trim()
-            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "assemblyai")) return null
+            if (m.isEmpty() || p !in listOf("groq", "gemini", "cloudflare", "openrouter", "deepgram", "assemblyai", "mistral")) return null
             return Cand(p, m)
         }
     }
@@ -205,7 +205,7 @@ gemini:gemini-2.5-flash
                     .map { Cand("gemini", it.name) }
                 // 並びは同じ残りの割合のときの順番。実際は Quota で、残りの割合が大きいものから使う
                 g + Deepgram.MODELS.map { Cand("deepgram", it) } + Cand("assemblyai", AssemblyAI.MODEL) +
-                    Cand("cloudflare", Cloudflare.WHISPER) + m
+                    Cand("mistral", Mistral.STT) + Cand("cloudflare", Cloudflare.WHISPER) + m
             }
             Role.FAST -> {
                 val gm = gem.filter { it.tier != Tier.GEMMA && fastScore(it) > 0 }.sortedByDescending { fastScore(it) }
@@ -218,7 +218,7 @@ gemini:gemini-2.5-flash
                 // Flash-Lite（最大2つ）→ Groq（とても速い）→ Gemma。
                 // Flash（Lite でないもの）は1日の回数がとても少ないので、すぐの整形には使わず仕上げに残す
                 val lite = gm.filter { c -> gem.first { it.name == c.model }.tier == Tier.LITE }.take(2)
-                lite + gq + gemma
+                lite + gq + Cand("mistral", Mistral.FAST) + gemma
             }
             // 仕上げ：頭の良い Gemini から。Gemini が今日の上限に達しても止まらないよう、Groq の大きなモデルを後ろに
             // 仕上げ：Gemini Flash → Gemma → OpenRouter（:free の大きなモデル、1日50回）→ Groq
@@ -227,6 +227,7 @@ gemini:gemini-2.5-flash
                 openRouterModels(ctx)
                     .sortedBy { id -> OR_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
                     .take(3).map { Cand("openrouter", it) } +
+                Mistral.POLISH.map { Cand("mistral", it) } +
                 groq.filter { id -> GROQ_EXCLUDE.none { id.contains(it) } }
                     .filter { id -> listOf("kimi-k2", "gpt-oss-120b").any { id.contains(it) } }
                     .sortedBy { id -> GROQ_CHAT_PREF.indexOfFirst { id.contains(it) }.let { if (it < 0) 99 else it } }
@@ -251,6 +252,7 @@ gemini:gemini-2.5-flash
                 "openrouter" -> st.openRouterKey.isNotBlank()
                 "deepgram" -> st.deepgramKey.isNotBlank()
                 "assemblyai" -> st.assemblyKey.isNotBlank()
+                "mistral" -> st.mistralKey.isNotBlank()
                 else -> false
             }
         }.filter { c ->
@@ -268,8 +270,6 @@ gemini:gemini-2.5-flash
             if (st.autoModels) list.sortedWith(
                 compareBy<Cand>(
                     { if (Latency.slow(ctx, role, it)) 1 else 0 },
-                    // 1時間ごとの枠が、今の時間のうちに使わないと余るもの（使わないと損）を先に
-                    { if (Quota.useThisHour(it, role)) 0 else 1 },
                     // 残りの割合 × 枠の小ささ（枠の小さいものは質の良いものが多い。毎日戻るので使い切る方が得）
                     { -Quota.score(it, role) },
                 ),
@@ -352,6 +352,8 @@ object Quota {
             }
             // OpenRouter の :free は、全部のモデルを合わせて1日50回
             "openrouter" -> 50
+            // Mistral の無料の上限は公表されていないので、控えめな目安
+            "mistral" -> 200
             else -> null
         }
     }
@@ -362,25 +364,6 @@ object Quota {
         "cloudflare" -> Cloudflare.DAILY_SEC
         "deepgram", "assemblyai" -> CREDIT_DAILY_SEC
         else -> null
-    }
-
-    /** 1時間ごとの音声の長さの目安（秒）。Groq の Whisper は1時間に30分まで */
-    fun hourlyAudioSec(c: Cand): Double? = if (c.provider == "groq" && c.model.contains("whisper")) 1_800.0 else null
-
-    /**
-     * 1時間ごとの枠が先に効くもの：今の1時間の残りが、今日の残りより少ない（＝この1時間で使わないと、その分は消える）。
-     * そうなら、ほかより先に使う
-     */
-    fun useThisHour(c: Cand, role: Role): Boolean {
-        if (role != Role.STT) return false
-        val hour = hourlyAudioSec(c) ?: return false
-        val hourLeft = hour - Usage.audioLastHour(c.key)
-        if (hourLeft <= 0) return false
-        val dayLeftSec = minOf(
-            (dailyAudioSec(c) ?: Double.MAX_VALUE) - Usage.audioSeconds(c.key),
-            dailyRequests(c)?.let { (it - Usage.get(c.key)) * SEC_PER_REQUEST } ?: Double.MAX_VALUE,
-        )
-        return dayLeftSec > hourLeft
     }
 
     private const val SEC_PER_REQUEST = 15.0
@@ -455,10 +438,7 @@ object Usage {
     fun add(key: String, audioSeconds: Double = 0.0) {
         rollDay()
         counts[key] = (counts[key] ?: 0) + 1
-        if (audioSeconds > 0) {
-            audioSec[key] = (audioSec[key] ?: 0.0) + audioSeconds
-            recentAudio.getOrPut(key) { java.util.concurrent.ConcurrentLinkedDeque() }.addLast(System.currentTimeMillis() to audioSeconds)
-        }
+        if (audioSeconds > 0) audioSec[key] = (audioSec[key] ?: 0.0) + audioSeconds
         save()
     }
 
@@ -473,16 +453,6 @@ object Usage {
     fun get(key: String): Int {
         rollDay()
         return counts[key] ?: 0
-    }
-
-    /** 直近1時間の音声の長さ（秒。アプリを開き直すと数え直し） */
-    private val recentAudio = ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedDeque<Pair<Long, Double>>>()
-
-    fun audioLastHour(key: String): Double {
-        val q = recentAudio[key] ?: return 0.0
-        val since = System.currentTimeMillis() - 3_600_000L
-        while (true) { val h = q.peekFirst() ?: break; if (h.first < since) q.pollFirst() else break }
-        return q.sumOf { it.second }
     }
 
     /** 名前が prefix で始まるものの、今日の回数の合計（OpenRouter のように全部のモデルで1つの枠のとき） */

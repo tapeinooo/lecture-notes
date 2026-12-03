@@ -245,6 +245,7 @@ object Processor {
                         "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
                         "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
                         "assemblyai" -> AssemblyAI.transcribe(settings.assemblyKey, file, to)
+                        "mistral" -> Mistral.transcribe(settings.mistralKey, c.model, file, to)
                         "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
                         else -> Gemini.transcribe(
                             settings.geminiKey, c.model, file,
@@ -261,7 +262,7 @@ object Processor {
             } catch (e: RateLimited) {
                 Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
             } catch (e: HttpError) {
-                if (e.code in listOf(400, 401, 403, 404)) {
+                if (e.code in listOf(400, 401, 402, 403, 404)) {
                     // 鍵の誤り・使えないモデル。そのモデルはしばらく使わず次へ
                     Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
                     continue
@@ -382,6 +383,7 @@ object Processor {
                 val out = timed(c, Role.FAST) { to ->
                     when (c.provider) {
                         "groq" -> Groq.chat(settings.groqKey, c.model, system, user, fast = true, timeoutMs = to)
+                        "mistral" -> Mistral.chat(settings.mistralKey, c.model, system, user, to)
                         else -> Gemini.text(settings.geminiKey, c.model, system, user, fast = true, timeoutMs = to)
                     }
                 }
@@ -402,7 +404,7 @@ object Processor {
     private fun handleFormatError(s: Session, batch: List<Segment>, e: Exception, c: Cand): Boolean {
         val msg = e.message?.take(200) ?: e.javaClass.simpleName
         status.value = "${c.model} 整形: $msg"
-        if (e is HttpError && e.code in listOf(400, 401, 403, 404)) {
+        if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404)) {
             Cooldown.set(c.key, 30 * 60_000L, "${c.model}: $msg")
             return false
         }
@@ -534,7 +536,7 @@ object Processor {
                 } catch (e: RateLimited) {
                     Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
                 } catch (e: Exception) {
-                    if (e is HttpError && e.code in listOf(400, 401, 403, 404, 413)) {
+                    if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404, 413)) {
                         Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
                         continue
                     }
@@ -581,6 +583,7 @@ object Processor {
                     when (c.provider) {
                         "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to, json = false)
                         "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
+                        "mistral" -> Mistral.chat(st.mistralKey, c.model, system, user, to, json = false)
                         else -> Gemini.generate(
                             st.geminiKey, c.model, system,
                             org.json.JSONArray().put(org.json.JSONObject().put("text", user)), json = false, timeoutMs = to,
@@ -597,7 +600,7 @@ object Processor {
             } catch (e: RateLimited) {
                 Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
             } catch (e: Exception) {
-                if (e is HttpError && e.code in listOf(400, 401, 403, 404, 413)) {
+                if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404, 413)) {
                     Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
                     continue
                 }
@@ -662,6 +665,7 @@ object Processor {
                         when (c.provider) {
                             "groq" -> Groq.chat(st.groqKey, c.model, system, user, fast = false, timeoutMs = to)
                             "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, system, user, to)
+                            "mistral" -> Mistral.chat(st.mistralKey, c.model, system, user, to)
                             else -> Gemini.text(st.geminiKey, c.model, system, user, fast = false, timeoutMs = to)
                         }
                     }
@@ -673,7 +677,7 @@ object Processor {
                 } catch (e: RateLimited) {
                     Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
                 } catch (e: Exception) {
-                    if (e is HttpError && e.code in listOf(400, 401, 403, 404, 413)) {
+                    if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404, 413)) {
                         Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
                         continue
                     }
