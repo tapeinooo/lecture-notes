@@ -53,6 +53,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -686,6 +688,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     var askPlay by remember { mutableStateOf(false) }
     // 話し手の写真（撮影の層を出しているか）
     var camera by remember { mutableStateOf(false) }
+    // 撮った写真（記録の中の時刻と）。文章の右の余白に、撮った時刻の所にサムネを出す
+    var photoTick by remember { mutableStateOf(0) }
+    val photos = remember(id, photoTick, camera) { Photos.list(id).mapNotNull { f -> Photos.timeOf(f)?.let { it to f } } }
+    var viewPhoto by remember { mutableStateOf<java.io.File?>(null) }
     val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) camera = true else Processor.status.value = "カメラの許可がないので、写真を撮れません"
     }
@@ -932,6 +938,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 autoScrolling = false
             }
         }
+        // 写真を段落に割り当てる（撮った時刻より前に始まった最後の段落）
+        val photosByRow = remember(rows, photos) {
+            photos.groupBy { (t, _) -> rows.indexOfLast { it.startMs <= t }.coerceAtLeast(0) }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp).onGloballyPositioned {
@@ -948,6 +958,8 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 val para = rows[i]
                 ParaView(
                     para, editing?.first, if (searching) query else "",
+                    photos = photosByRow[i] ?: emptyList(),
+                    onPhoto = { viewPhoto = it },
                     playing = playingHere && playRow?.first == i,
                     talk = s.isTalk || s.isDiscussion,
                     onSpeaker = { renaming = it },
@@ -1059,6 +1071,13 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     // 話し手の写真：記録の画面の上に重ねる（右下に撮影ボタン）
     if (camera) {
         SpeakerCameraLayer(id, nowMs = { if (isRec) live.elapsedMs() else s.durationMs }, onClose = { camera = false })
+    }
+    // 文章の横のサムネを押したとき：大きく見る（時刻を直す・消す）
+    viewPhoto?.let { f ->
+        PhotoViewer(
+            f, onClose = { viewPhoto = null },
+            onRetime = { nf -> viewPhoto = nf; photoTick++ },
+        ) { f.delete(); viewPhoto = null; photoTick++ }
     }
     if (confirmDelete) {
         AlertDialog(
@@ -1535,6 +1554,8 @@ private fun ParaView(
     playing: Boolean = false,
     talk: Boolean = false,
     onSpeaker: (String) -> Unit = {},
+    photos: List<Pair<Long, java.io.File>> = emptyList(),
+    onPhoto: (java.io.File) -> Unit = {},
     onEdit: (Segment, Int) -> Unit,
     onMark: (Segment) -> Unit,
     editor: @Composable (Segment) -> Unit,
@@ -1559,7 +1580,7 @@ private fun ParaView(
             if (gr is Segment) Box(Modifier.padding(end = GUTTER)) { editor(gr) }
             else {
                 @Suppress("UNCHECKED_CAST")
-                PiecesText(gr as List<Transcript.Piece>, query, onEdit, onMark, talk, onSpeaker)
+                PiecesText(gr as List<Transcript.Piece>, query, onEdit, onMark, talk, onSpeaker, photos, onPhoto)
             }
         }
     }
@@ -1593,6 +1614,7 @@ private fun wordRange(text: String, off: Int): IntRange {
 private fun PiecesText(
     pieces: List<Transcript.Piece>, query: String, onEdit: (Segment, Int) -> Unit, @Suppress("UNUSED_PARAMETER") onMark: (Segment) -> Unit,
     talk: Boolean = false, onSpeaker: (String) -> Unit = {},
+    photos: List<Pair<Long, java.io.File>> = emptyList(), onPhoto: (java.io.File) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1845,8 +1867,10 @@ private fun PiecesText(
             Box(Modifier.width(GUTTER), contentAlignment = Alignment.TopEnd) {
                 val l = layout
                 if (l != null) {
+                    val stampLines = HashSet<Int>()
                     for ((off, label) in built.stamps) {
                         val line = l.getLineForOffset(off.coerceIn(0, (built.text.length - 1).coerceAtLeast(0)))
+                        stampLines.add(line)
                         val top = with(density) { l.getLineTop(line).toDp() }
                         Text(
                             label,
@@ -1854,6 +1878,21 @@ private fun PiecesText(
                             color = cs.outline.copy(alpha = 0.7f),
                             modifier = Modifier.offset(y = top + 4.dp),
                             maxLines = 1,
+                        )
+                    }
+                    // 撮った写真：撮った時刻の文の行に、小さなサムネ（押すと大きく見る）
+                    for ((t, f) in photos) {
+                        val r = built.segs.lastOrNull { it.seg.startMs <= t } ?: built.segs.firstOrNull() ?: continue
+                        val len = (r.seg.endMs - r.seg.startMs).coerceAtLeast(1)
+                        val frac = ((t - r.seg.startMs).toFloat() / len).coerceIn(0f, 1f)
+                        val off = (r.start + ((r.end - r.start) * frac).toInt()).coerceIn(0, (built.text.length - 1).coerceAtLeast(0))
+                        val line = l.getLineForOffset(off)
+                        val top = with(density) { l.getLineTop(line).toDp() } + if (line in stampLines) 16.dp else 2.dp
+                        val bmp = remember(f) { Photos.thumb(f, 96) }
+                        if (bmp != null) androidx.compose.foundation.Image(
+                            bmp.asImageBitmap(), contentDescription = "写真",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.offset(y = top).size(28.dp).clip(RoundedCornerShape(4.dp)).clickable { onPhoto(f) },
                         )
                     }
                 }

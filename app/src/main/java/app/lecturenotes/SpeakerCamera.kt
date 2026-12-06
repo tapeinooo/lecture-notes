@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +70,14 @@ object Photos {
 
     /** 記録の中の時刻（ミリ秒）。ファイル名「p_<時刻>_<撮った日時>.jpg」から読む */
     fun timeOf(f: File): Long? = f.name.split('_').getOrNull(1)?.toLongOrNull()
+
+    /** 撮った時刻（記録の中の位置）を変える。ファイル名の時刻を書き換える */
+    fun retime(f: File, atMs: Long): File {
+        val parts = f.name.removeSuffix(".jpg").split('_')
+        val shot = parts.getOrNull(2) ?: System.currentTimeMillis().toString()
+        val to = File(f.parentFile, "p_%09d_%s.jpg".format(atMs.coerceAtLeast(0), shot))
+        return if (to != f && f.renameTo(to)) to else f
+    }
 
     fun save(id: String, bmp: Bitmap, atMs: Long): File {
         val f = File(dir(id), "p_%09d_%d.jpg".format(atMs.coerceAtLeast(0), System.currentTimeMillis()))
@@ -263,7 +272,12 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
         }
 
         // 1枚を大きく見る（消せる）
-        viewing?.let { f -> PhotoViewer(f, onClose = { viewing = null }) { f.delete(); photos = Photos.list(id); viewing = null; message = "消しました（${photos.size}枚）" } }
+        viewing?.let { f ->
+            PhotoViewer(
+                f, onClose = { viewing = null },
+                onRetime = { nf -> viewing = nf; photos = Photos.list(id) },
+            ) { f.delete(); photos = Photos.list(id); viewing = null; message = "消しました（${photos.size}枚）" }
+        }
     }
 }
 
@@ -278,7 +292,7 @@ private fun Pill(label: String, onClick: () -> Unit) {
 
 /** 写真を大きく見る。🗑 → その場で確かめてから消す */
 @Composable
-fun PhotoViewer(f: File, onClose: () -> Unit, onDelete: () -> Unit) {
+fun PhotoViewer(f: File, onClose: () -> Unit, onRetime: ((File) -> Unit)? = null, onDelete: () -> Unit) {
     var ask by remember(f) { mutableStateOf(false) }
     val bmp = remember(f) { Photos.thumb(f, 1600) }
     Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}) {
@@ -291,6 +305,15 @@ fun PhotoViewer(f: File, onClose: () -> Unit, onDelete: () -> Unit) {
                 Photos.timeOf(f)?.let { "記録の ${fmtClock(it)}" } ?: "", color = Color.White, fontSize = 14.sp,
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
+            // 撮った時刻（文章の横に出す位置）をあとから直す
+            if (onRetime != null && !ask) {
+                val t = Photos.timeOf(f) ?: 0L
+                listOf("−1分" to -60_000L, "−10秒" to -10_000L, "+10秒" to 10_000L, "+1分" to 60_000L).forEach { (label, d) ->
+                    TextButton(onClick = { onRetime(Photos.retime(f, (t + d).coerceAtLeast(0))) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(label, color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
             if (ask) {
                 Text("消す？（戻せません）", color = Color(0xFFFF8A80), fontSize = 14.sp)
                 TextButton(onClick = { ask = false }) { Text("✕", color = Color.White) }

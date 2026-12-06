@@ -268,6 +268,8 @@ object Scripture {
         var lastBook: Int? = null
         var lastBookPos = -1
         var lastEnd = -1 // 前の参照の終わり（正規化した文の位置）
+        val taken = ArrayList<IntRange>() // 参照にした範囲（正規化した文の位置）
+        val anchors = ArrayList<Triple<Int, Int, Int>>() // （終わりの位置, 書, 章）：あとの「3節」だけの言い方に使う
         for (m in cv.findAll(t)) {
             val ch = m.groupValues[1].toInt()
             val viaChapter = m.groupValues[2].isNotEmpty()
@@ -305,12 +307,58 @@ object Scripture {
             if (start < lastEnd) continue
             val (a, bEnd) = orig(start.coerceAtLeast(0), m.range.last + 1)
             out.add(Ref(a, bEnd, book, ch, v, ev, exists(book, ch, v) && (ev == null || exists(book, ch, ev)), list, bookless))
+            taken.add(start.coerceAtLeast(0)..m.range.last)
+            anchors.add(Triple(m.range.last, book, ch))
             lastBook = book
             lastBookPos = m.range.last
             lastEnd = m.range.last + 1
         }
-        return out
+        fun free(r: IntRange) = taken.none { it.first <= r.last && r.first <= it.last }
+        // 章だけ（「啓示の17章」）：書名がはっきりあるときだけ。章へのリンク（verse = 0）
+        for (m in CH_ONLY.findAll(t)) {
+            if (!free(m.range)) continue
+            val (start, book) = exactBookAt(t, m.range.first) ?: continue
+            val ch = m.groupValues[1].toInt()
+            val (a, bEnd) = orig(start, m.range.last + 1)
+            out.add(Ref(a, bEnd, book, ch, 0, valid = chapterExists(book, ch)))
+            taken.add(start..m.range.last)
+            anchors.add(Triple(m.range.last, book, ch))
+        }
+        // 節だけ（「3節」「3節から5節」）：少し前（400字以内）に章の言い方があれば、その章の節にする
+        anchors.sortBy { it.first }
+        for (m in VS_ONLY.findAll(t)) {
+            if (!free(m.range)) continue
+            val anc = anchors.lastOrNull { it.first < m.range.first && m.range.first - it.first <= 400 } ?: continue
+            val v = m.groupValues[1].toInt()
+            val ev = (m.groupValues[2].toIntOrNull() ?: m.groupValues[3].toIntOrNull())?.takeIf { it > v }
+            val list = m.groupValues[3].isNotEmpty() && ev != null
+            val (a, bEnd) = orig(m.range.first, m.range.last + 1)
+            out.add(Ref(a, bEnd, anc.second, anc.third, v, ev, exists(anc.second, anc.third, v) && (ev == null || exists(anc.second, anc.third, ev)), list))
+            taken.add(m.range)
+        }
+        return out.sortedBy { it.start }
     }
+
+    // 章だけ・節だけの言い方
+    private val CH_ONLY = Regex("(\\d{1,3})\\s*[章編篇](?!\\s*の?\\s*\\d)")
+    private val VS_ONLY = Regex("(?<![\\d:：])(\\d{1,3})\\s*節$END")
+
+    /** pos の直前の、登録してある書名にぴったり合う書名（始まりの位置, 書）。聞き間違いの当てはめはしない */
+    private fun exactBookAt(t: String, pos: Int): Pair<Int, Int>? {
+        val prefixRaw = t.substring(maxOf(0, pos - 30), pos)
+        for (p in listOf(prefixRaw.trimEnd(' ', '　', 'の', 'ノ'), prefixRaw.trimEnd(*SEP))) {
+            val f = exactBookBefore(p) ?: continue
+            return (pos - (prefixRaw.length - p.length) - f.first) to f.second
+        }
+        return null
+    }
+
+    fun chapterExists(book: Int, chapter: Int): Boolean {
+        val c = counts ?: return true
+        return (c.getOrNull(book - 1)?.getOrNull(chapter - 1) ?: 0) > 0
+    }
+
+    private fun lastVerse(book: Int, chapter: Int): Int = counts?.getOrNull(book - 1)?.getOrNull(chapter - 1) ?: 1
 
     /** pos より前に出てきた書名（参照の書名か、文の中の書名） */
     private fun mentionedBefore(t: String, pos: Int, lastBook: Int?, lastBookPos: Int): Int? {
@@ -341,11 +389,15 @@ object Scripture {
             else -> "-${r.endVerse}"
         }
         val head = if (r.bookless) "" else books[r.book - 1]
+        // 章だけのとき「啓示17章」
+        if (r.verse == 0) return "$head${r.chapter}${if (r.book == 19) "編" else "章"}"
         return "$head${r.chapter}:${r.verse}$tail"
     }
 
     /** 文の中の聖句を「コリント第一9:10」の形に書き直す */
     fun normalizeRefs(text: String): String {
+        // 「黙示録」は新世界訳の書名「啓示」にする（AI が言い換えてしまうことがある）
+        val text = text.replace(Regex("ヨハネへの啓示の書|ヨハネの黙示録|ヨハネ黙示録|黙示録"), "啓示")
         val refs = find(text)
         val sb = StringBuilder(text)
         for (r in refs.sortedByDescending { it.start }) sb.replace(r.start, r.end, canonical(r))
@@ -381,6 +433,8 @@ object Scripture {
     /** JW Library の聖句の番号（書・章・節を 2・3・3 桁で。例 ヨハネ 3:16 → 43003016）。範囲は「-」でつなぐ */
     private fun bibleParam(r: Ref): String {
         fun code(v: Int) = "%02d%03d%03d".format(r.book, r.chapter, v)
+        // 章だけのときは、その章の全部の節
+        if (r.verse == 0) return "${code(1)}-${code(lastVerse(r.book, r.chapter))}"
         return if (r.endVerse != null) "${code(r.verse)}-${code(r.endVerse)}" else code(r.verse)
     }
 
