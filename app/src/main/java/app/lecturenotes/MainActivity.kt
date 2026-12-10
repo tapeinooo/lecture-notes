@@ -909,7 +909,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     val n = withContext(Dispatchers.IO) { Repo.cut(id, from, to) }
                     busy = null
                     photoTick++
-                    Processor.status.value = if (n > 0) "${n}区間を消しました。消す前の記録はゴミ箱にあります（${Repo.TRASH_DAYS}日間）"
+                    Processor.status.value = if (n > 0) "${n}区間を消しました。消した部分はゴミ箱に${Repo.TRASH_DAYS}日間あります（すぐ容量を空けるなら、ゴミ箱で完全に消す）"
                     else "消せませんでした"
                     Processor.wake()
                 }
@@ -3223,8 +3223,8 @@ private fun CutBar(s: Session, c: CutSel, onChange: (CutSel) -> Unit, onCancel: 
             when {
                 c.from == null -> "消し始めの段落を押してください（「最初から」も選べます）"
                 fromHead && c.to == null -> "全部（${mins}）を消すことになります。終わりの段落を押してください"
-                c.end && c.to == null -> "${mins}を消す（終わりの段落を押すと途中まで）。消す前の記録はゴミ箱に残ります"
-                else -> "${mins}を消す。消す前の記録はゴミ箱に残ります"
+                c.end && c.to == null -> "${mins}を消す（終わりの段落を押すと途中まで）。消した部分はゴミ箱へ"
+                else -> "${mins}を消す。消した部分はゴミ箱へ"
             },
             onCancel, enabled = gone.isNotEmpty() && !(fromHead && c.to == null),
         ) { c.from?.let { onOk(it, c.to) } }

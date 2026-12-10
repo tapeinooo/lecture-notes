@@ -233,7 +233,7 @@ object Repo {
 
     /**
      * 区間をまとめて消す（from〜to の区間の番号。to が null なら最後まで）。
-     * 消す前の記録を丸ごと「（消す前）…」としてゴミ箱に入れるので、30日間は戻せる。
+     * 消した部分（文章・音声・写真）は「（消した部分）…」としてゴミ箱に入れるので、30日間は戻せる（別の記録として）。
      * 後ろに残る区間・★・写真の時刻は、消した長さだけ前に詰める。消した区間の数を返す。
      */
     fun cut(id: String, from: Int, to: Int?): Int {
@@ -242,20 +242,26 @@ object Repo {
         if (s0.recording) return 0
         val gone = s0.segments.filter { it.index >= from && (to == null || it.index <= to) }
         if (gone.isEmpty()) return 0
-        // 消す前の記録をゴミ箱へ控える（音声・写真ごと）
+        // 消した部分だけをゴミ箱へ控える（音声は写さずに移すので、容量は増えない）
         val now = System.currentTimeMillis()
         val bakId = id + "-cut" + SimpleDateFormat("MMddHHmmss", Locale.US).format(Date(now))
         val bak = File(trashRoot, bakId)
         bak.deleteRecursively()
-        if (!dir(id).copyRecursively(bak, overwrite = true)) return 0
-        val bakSession = s0.copy(id = bakId, title = "（消す前）" + s0.shownTitle, titleAuto = false, recording = false)
+        val bakAudio = File(bak, "audio").apply { mkdirs() }
+        val gStart = gone.first().startMs
+        val gEnd = gone.last().endMs
+        val bakSession = s0.copy(
+            id = bakId, title = "（消した部分）" + s0.shownTitle, titleAuto = false, recording = false,
+            // 時刻は消した部分の頭からにする
+            segments = gone.map { it.copy(startMs = it.startMs - gStart, endMs = it.endMs - gStart) },
+            marks = s0.marks.filter { it.timeMs in gStart until gEnd }.map { it.copy(timeMs = it.timeMs - gStart) },
+            voiceChanges = s0.voiceChanges.filter { it in gStart until gEnd }.map { it - gStart },
+            summary = null, summaryModel = null, summaryDurationMs = 0, completed = false,
+        )
         runCatching {
             File(bak, "session.json").writeText(toJson(bakSession).toString())
             File(bak, "deleted_at").writeText(now.toString())
         }.onFailure { bak.deleteRecursively(); return 0 }
-        synchronized(this) {
-            _trash.value = listOf(Trashed(bakSession, now)) + _trash.value.filter { it.session.id != bakId }
-        }
 
         val cutStart = gone.first().startMs
         val cutEnd = gone.last().endMs
@@ -279,12 +285,22 @@ object Repo {
                 summary = null, summaryModel = null, summaryDurationMs = 0,
             )
         }
-        gone.forEach { File(audioDir(id), it.audio).delete() }
-        // 写真：消した所のものは消し（控えには残る）、後ろのものは時刻を詰める
+        // 消した区間の音声は、控えへ移す（記録からはなくなる）
+        gone.forEach { g ->
+            val f = File(audioDir(id), g.audio)
+            if (f.exists() && !f.renameTo(File(bakAudio, g.audio))) f.delete()
+        }
+        // 写真：消した所のものは控えへ移し、後ろのものは時刻を詰める
         Photos.list(id).forEach { f ->
             val t = Photos.timeOf(f) ?: return@forEach
             val m = moved(t)
-            if (m == null) f.delete() else if (m != t) Photos.retime(f, m)
+            if (m == null) {
+                val to = File(File(bak, "photos").apply { mkdirs() }, f.name)
+                if (!f.renameTo(to)) f.delete() else Photos.retime(to, t - gStart)
+            } else if (m != t) Photos.retime(f, m)
+        }
+        synchronized(this) {
+            _trash.value = listOf(Trashed(bakSession, now)) + _trash.value.filter { it.session.id != bakId }
         }
         return gone.size
     }
