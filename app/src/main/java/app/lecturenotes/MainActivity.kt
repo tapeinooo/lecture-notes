@@ -3185,20 +3185,34 @@ private fun cutBounds(rows: List<Transcript.Para>, i: Int): Pair<Int, Int>? {
     return a to maxOf(a, b)
 }
 
+@Composable
+private fun CutPick(label: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    if (active) Button(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(label) }
+    else OutlinedButton(onClick = onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(label) }
+}
+
 /** まとめて消す帯：始め・終わりを選び、右端の 🗑 で消す */
 @Composable
 private fun CutBar(s: Session, c: CutSel, onChange: (CutSel) -> Unit, onCancel: () -> Unit, onOk: (Int, Int?) -> Unit) {
     val gone = if (c.from == null) emptyList() else s.segments.filter { it.index >= c.from && (c.to == null || it.index <= c.to) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+        val head = s.segments.firstOrNull()?.index
+        val fromHead = c.from != null && c.from == head
+        // いま決めている方（始め・終わり）を塗りつぶす。押すと、どちらを決めるか切り替える
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // いま決めている方を塗りつぶす。押すと、どちらを決めるか切り替える
-            val startLabel = "始め " + (gone.firstOrNull()?.let { fmtClock(it.startMs) } ?: "…")
-            val endLabel = "終わり " + if (c.to == null) "最後まで" else (gone.lastOrNull()?.let { fmtClock(it.endMs) } ?: "…")
-            if (!c.end) Button(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(startLabel) }
-            else OutlinedButton(onClick = { onChange(c.copy(end = false)) }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(startLabel) }
-            Spacer(Modifier.width(6.dp))
-            if (c.end) Button(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(endLabel) }
-            else OutlinedButton(onClick = { if (c.from != null) onChange(c.copy(end = true)) }, enabled = c.from != null, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(endLabel) }
+            CutPick(
+                "始め " + when { fromHead -> "最初から"; else -> gone.firstOrNull()?.let { fmtClock(it.startMs) } ?: "…" },
+                active = !c.end, enabled = true,
+            ) { onChange(c.copy(end = false)) }
+            if (!fromHead && head != null) {
+                TextButton(onClick = { onChange(CutSel(head, c.to, end = true)) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("最初から") }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CutPick(
+                "終わり " + if (c.to == null) "最後まで" else (gone.lastOrNull()?.let { fmtClock(it.endMs) } ?: "…"),
+                active = c.end, enabled = c.from != null,
+            ) { onChange(c.copy(end = true)) }
             if (c.to != null) {
                 TextButton(onClick = { onChange(c.copy(to = null)) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("最後まで") }
             }
@@ -3207,11 +3221,12 @@ private fun CutBar(s: Session, c: CutSel, onChange: (CutSel) -> Unit, onCancel: 
         val mins = if (len < 60_000) "${len / 1000}秒" else "約${(len + 30_000) / 60_000}分"
         DeleteConfirmRow(
             when {
-                c.from == null -> "消し始めの段落を押してください"
+                c.from == null -> "消し始めの段落を押してください（「最初から」も選べます）"
+                fromHead && c.to == null -> "全部（${mins}）を消すことになります。終わりの段落を押してください"
                 c.end && c.to == null -> "${mins}を消す（終わりの段落を押すと途中まで）。消す前の記録はゴミ箱に残ります"
                 else -> "${mins}を消す。消す前の記録はゴミ箱に残ります"
             },
-            onCancel, enabled = gone.isNotEmpty(),
+            onCancel, enabled = gone.isNotEmpty() && !(fromHead && c.to == null),
         ) { c.from?.let { onOk(it, c.to) } }
     }
 }
