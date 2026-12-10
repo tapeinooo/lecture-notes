@@ -231,6 +231,64 @@ object Repo {
         if (moved && s != null) _trash.value = (listOf(Trashed(s, now)) + _trash.value.filter { it.session.id != id })
     }
 
+    /**
+     * 区間をまとめて消す（from〜to の区間の番号。to が null なら最後まで）。
+     * 消す前の記録を丸ごと「（消す前）…」としてゴミ箱に入れるので、30日間は戻せる。
+     * 後ろに残る区間・★・写真の時刻は、消した長さだけ前に詰める。消した区間の数を返す。
+     */
+    fun cut(id: String, from: Int, to: Int?): Int {
+        if (Player.state.value.sessionId == id) Player.stop()
+        val s0 = get(id) ?: return 0
+        if (s0.recording) return 0
+        val gone = s0.segments.filter { it.index >= from && (to == null || it.index <= to) }
+        if (gone.isEmpty()) return 0
+        // 消す前の記録をゴミ箱へ控える（音声・写真ごと）
+        val now = System.currentTimeMillis()
+        val bakId = id + "-cut" + SimpleDateFormat("MMddHHmmss", Locale.US).format(Date(now))
+        val bak = File(trashRoot, bakId)
+        bak.deleteRecursively()
+        if (!dir(id).copyRecursively(bak, overwrite = true)) return 0
+        val bakSession = s0.copy(id = bakId, title = "（消す前）" + s0.shownTitle, titleAuto = false, recording = false)
+        runCatching {
+            File(bak, "session.json").writeText(toJson(bakSession).toString())
+            File(bak, "deleted_at").writeText(now.toString())
+        }.onFailure { bak.deleteRecursively(); return 0 }
+        synchronized(this) {
+            _trash.value = listOf(Trashed(bakSession, now)) + _trash.value.filter { it.session.id != bakId }
+        }
+
+        val cutStart = gone.first().startMs
+        val cutEnd = gone.last().endMs
+        val goneIdx = gone.map { it.index }.toSet()
+        val after = s0.segments.firstOrNull { it.index !in goneIdx && it.startMs >= cutEnd }
+        // 後ろが残るときは、そこまでの長さを詰める
+        val shift = if (after != null) after.startMs - cutStart else 0L
+        fun moved(t: Long): Long? = when {
+            t < cutStart -> t
+            after == null || t < after.startMs -> null
+            else -> t - shift
+        }
+        update(id) { s ->
+            s.copy(
+                segments = s.segments.filter { it.index !in goneIdx }.map { g ->
+                    if (g.startMs >= cutEnd && shift > 0) g.copy(startMs = g.startMs - shift, endMs = g.endMs - shift) else g
+                },
+                marks = s.marks.mapNotNull { m -> moved(m.timeMs)?.let { m.copy(timeMs = it) } },
+                voiceChanges = s.voiceChanges.mapNotNull { moved(it) },
+                // 中身が変わったので、要約は作り直す
+                summary = null, summaryModel = null, summaryDurationMs = 0,
+            )
+        }
+        gone.forEach { File(audioDir(id), it.audio).delete() }
+        // 写真：消した所のものは消し（控えには残る）、後ろのものは時刻を詰める
+        Photos.list(id).forEach { f ->
+            val t = Photos.timeOf(f) ?: return@forEach
+            val m = moved(t)
+            if (m == null) f.delete() else if (m != t) Photos.retime(f, m)
+        }
+        return gone.size
+    }
+
     private fun save(s: Session) {
         val d = dir(s.id).apply { mkdirs() }
         val tmp = File(d, "session.json.tmp")

@@ -714,6 +714,8 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     var listHeight by remember { mutableStateOf(0f) }
     var noteFor by remember { mutableStateOf<Long?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // まとめて消す：選んでいる範囲（区間の番号。to が null なら最後まで）と、いま決めているのが終わりの方か
+    var cut by remember(id) { mutableStateOf<CutSel?>(null) }
     var showInfo by remember(id) { mutableStateOf(openInfo) }
     var busy by remember { mutableStateOf<String?>(null) }
 
@@ -792,6 +794,12 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     }
                     MenuHeader("編集")
                     MenuItem("✏️", "タイトル・話し手・ラベル") { menu = false; showInfo = true }
+                    MenuItem("✂️", "まとめて消す（録り過ぎた所など）", enabled = !isRec && s.segments.isNotEmpty()) {
+                        menu = false
+                        editState = null
+                        askPlay = false
+                        cut = CutSel()
+                    }
                     MenuHeader("AI にやり直させる（全部）")
                     MenuItem("✨", "整形だけ") {
                         menu = false
@@ -892,6 +900,21 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 ) { Icon(Icons.Default.PlayArrow, contentDescription = "最初から再生する") }
             }
         }
+        cut?.let { c ->
+            if (isRec) { cut = null; return@let }
+            CutBar(s, c, onChange = { cut = it }, onCancel = { cut = null }) { from, to ->
+                cut = null
+                scope.launch {
+                    busy = "消しています…"
+                    val n = withContext(Dispatchers.IO) { Repo.cut(id, from, to) }
+                    busy = null
+                    photoTick++
+                    Processor.status.value = if (n > 0) "${n}区間を消しました。消す前の記録はゴミ箱にあります（${Repo.TRASH_DAYS}日間）"
+                    else "消せませんでした"
+                    Processor.wake()
+                }
+            }
+        }
         if (playingHere) PlayerBar(play)
         renaming?.let { who -> SpeakerNameBar(who, onDone = { name -> Talk.rename(id, who, name); renaming = null }, onClose = { renaming = null }) }
         HorizontalDivider()
@@ -956,6 +979,12 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             }
             items(rows.size, key = { rowKeys[it] }) { i ->
                 val para = rows[i]
+                val c = cut
+                // まとめて消すとき：段落を押して始め・終わりを決める（消す所はうすく赤に）
+                val inCut = c != null && c.from != null && cutSegs(rows, i).any { it >= c.from && (c.to == null || it <= c.to) }
+                Box(
+                    if (inCut) Modifier.background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(6.dp)) else Modifier,
+                ) {
                 ParaView(
                     para, editing?.first, if (searching) query else "",
                     photos = photosByRow[i] ?: emptyList(),
@@ -972,6 +1001,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                         onClose = { editState = null },
                         onLearned = { fixes -> learned = g.index to fixes },
                     )
+                }
+                if (c != null) {
+                    Box(Modifier.matchParentSize().clickable { cut = c.pick(rows, i) })
+                }
                 }
             }
             if (isRec) {
@@ -3125,14 +3158,73 @@ private fun TrashScreen(onBack: () -> Unit) {
     }
 }
 
+/** まとめて消す範囲（区間の番号）。end が true なら、次に押した段落を終わりにする */
+private data class CutSel(val from: Int? = null, val to: Int? = null, val end: Boolean = false) {
+    fun pick(rows: List<Transcript.Para>, i: Int): CutSel {
+        val (a, b) = cutBounds(rows, i) ?: return this
+        return if (!end || from == null) {
+            // 始めを決めたら、次は終わり（決めなければ最後まで）
+            CutSel(a, to?.takeIf { it >= a }, end = true)
+        } else if (b < from) CutSel(a, to, end = true) // 始めより前を押したら、始めを前へ広げる
+        else copy(to = b)
+    }
+}
+
+/** 段落に出ている区間の番号 */
+private fun cutSegs(rows: List<Transcript.Para>, i: Int): List<Int> =
+    rows.getOrNull(i)?.pieces?.mapNotNull { it.seg?.index }?.distinct() ?: emptyList()
+
+/** 段落を押したときの、消す区間の始め・終わり（前後の段落にまたがる区間は、なるべく残す側にする） */
+private fun cutBounds(rows: List<Transcript.Para>, i: Int): Pair<Int, Int>? {
+    val segs = cutSegs(rows, i)
+    if (segs.isEmpty()) return null
+    val prev = cutSegs(rows, i - 1).toSet()
+    val next = cutSegs(rows, i + 1).toSet()
+    val a = segs.firstOrNull { it !in prev } ?: segs.first()
+    val b = segs.lastOrNull { it !in next } ?: segs.last()
+    return a to maxOf(a, b)
+}
+
+/** まとめて消す帯：始め・終わりを選び、右端の 🗑 で消す */
 @Composable
-private fun DeleteConfirmRow(label: String, onCancel: () -> Unit, onOk: () -> Unit) {
+private fun CutBar(s: Session, c: CutSel, onChange: (CutSel) -> Unit, onCancel: () -> Unit, onOk: (Int, Int?) -> Unit) {
+    val gone = if (c.from == null) emptyList() else s.segments.filter { it.index >= c.from && (c.to == null || it.index <= c.to) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // いま決めている方を塗りつぶす。押すと、どちらを決めるか切り替える
+            val startLabel = "始め " + (gone.firstOrNull()?.let { fmtClock(it.startMs) } ?: "…")
+            val endLabel = "終わり " + if (c.to == null) "最後まで" else (gone.lastOrNull()?.let { fmtClock(it.endMs) } ?: "…")
+            if (!c.end) Button(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(startLabel) }
+            else OutlinedButton(onClick = { onChange(c.copy(end = false)) }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(startLabel) }
+            Spacer(Modifier.width(6.dp))
+            if (c.end) Button(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(endLabel) }
+            else OutlinedButton(onClick = { if (c.from != null) onChange(c.copy(end = true)) }, enabled = c.from != null, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(endLabel) }
+            if (c.to != null) {
+                TextButton(onClick = { onChange(c.copy(to = null)) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("最後まで") }
+            }
+        }
+        val len = gone.sumOf { it.endMs - it.startMs }
+        val mins = if (len < 60_000) "${len / 1000}秒" else "約${(len + 30_000) / 60_000}分"
+        DeleteConfirmRow(
+            when {
+                c.from == null -> "消し始めの段落を押してください"
+                c.end && c.to == null -> "${mins}を消す（終わりの段落を押すと途中まで）。消す前の記録はゴミ箱に残ります"
+                else -> "${mins}を消す。消す前の記録はゴミ箱に残ります"
+            },
+            onCancel, enabled = gone.isNotEmpty(),
+        ) { c.from?.let { onOk(it, c.to) } }
+    }
+}
+
+@Composable
+private fun DeleteConfirmRow(label: String, onCancel: () -> Unit, enabled: Boolean = true, onOk: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
         IconBtn(Icons.Default.Close, "やめる") { onCancel() }
         Spacer(Modifier.width(4.dp))
         FilledIconButton(
             onClick = onOk,
+            enabled = enabled,
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.error),
             modifier = Modifier.size(40.dp),
         ) { Icon(Icons.Default.Delete, contentDescription = "消す") }
