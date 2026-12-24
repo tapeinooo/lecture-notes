@@ -166,6 +166,9 @@ object Repo {
             }
             if (refFixed != s.segments) s = s.copy(segments = refFixed)
             if (s.recording) s = s.copy(recording = false)
+            // タイトル・話し手に入った目に見えない文字（wol.jw.org からのコピーの幅のない空白）を消す
+            val zw = Regex("[\u200B-\u200D\uFEFF]")
+            if (zw.containsMatchIn(s.title) || zw.containsMatchIn(s.speaker)) s = s.copy(title = s.title.replace(zw, ""), speaker = s.speaker.replace(zw, ""))
             if (s !== s0) save(s)
             s
         }

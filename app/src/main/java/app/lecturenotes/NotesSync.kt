@@ -27,12 +27,20 @@ object NotesSync {
 
     private fun enabled(st: Settings) = st.notesEnabled && st.notesRepo.contains('/') && st.notesToken.isNotBlank()
 
-    fun path(s: Session): String = "${s.id.take(4)}-${s.id.drop(4).take(2)}/${s.id}.md"
+    /** 置き場所：録音した年月のフォルダ（予定から作った枠の id は「plan-…」なので、id ではなく日時で決める） */
+    fun path(s: Session): String =
+        java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date(s.startedAt)) + "/${s.id}.md"
+
 
     /** 送る対象か（送らないラベルが付いていない） */
     fun included(st: Settings, s: Session) = s.labels.none { it in st.notesExclude }
 
-    private fun content(s: Session): String = buildString {
+    /** 目に見えない文字（wol.jw.org からコピーした文に入っている、幅のない空白など）を消す */
+    private fun clean(t: String) = t.replace(Regex("[\\u200B-\\u200D\\uFEFF]"), "")
+
+    private fun content(s: Session): String = clean(contentRaw(s))
+
+    private fun contentRaw(s: Session): String = buildString {
         // 読む側（Claude）が扱いやすいよう、先頭に情報をまとめる
         append("---\n")
         append("id: ${s.id}\n")
@@ -46,7 +54,9 @@ object NotesSync {
         append(Export.markdown(s))
     }
 
-    private fun index(st: Settings): String = buildString {
+    private fun index(st: Settings): String = clean(indexRaw(st))
+
+    private fun indexRaw(st: Settings): String = buildString {
         append("# たぺいノートの記録\n\n")
         append("たぺいノート（自分用の録音・文字起こしアプリ）が自動で送っている、話ごとの文章。新しい順。\n\n")
         append("| 日時 | タイトル | 長さ | 話し手 | ラベル |\n|---|---|---|---|---|\n")
