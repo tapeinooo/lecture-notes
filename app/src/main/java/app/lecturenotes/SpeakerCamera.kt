@@ -175,7 +175,7 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
         }
     }
 
-    // 3秒タイマー：押すと 3→2→1 で撮る。数えている間にもう一度押すとやめる
+    // 3秒タイマー：押すと 3→2→1 で撮る。数えている間にもう一度押すと、すぐ撮る
     LaunchedEffect(countdown) {
         val c = countdown ?: return@LaunchedEffect
         if (c <= 0) {
@@ -239,7 +239,8 @@ fun SpeakerCameraLayer(id: String, nowMs: () -> Long, onClose: () -> Unit) {
                     .border(if (flash) 3.dp else 0.dp, Color.White, CircleShape)
                     .clickable {
                     when {
-                        countdown != null -> countdown = null
+                        // 数えている間にもう一度押したら、待たずにすぐ撮る
+                        countdown != null -> { countdown = null; shoot() }
                         timer > 0 -> countdown = timer
                         else -> shoot()
                     }
