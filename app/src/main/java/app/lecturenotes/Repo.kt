@@ -34,6 +34,8 @@ data class Segment(
     val error: String? = null,
     /** 会話：音声を聞いて話し手を付け直したか */
     val speakerChecked: Boolean = false,
+    /** あやしい所があるので、別の AI で聞き直すのを待っている（今の文は、良い結果が出るまで残す） */
+    val recheck: Boolean = false,
 )
 
 data class Mark(val timeMs: Long, val note: String)
@@ -165,6 +167,12 @@ object Repo {
                 )
             }
             if (refFixed != s.segments) s = s.copy(segments = refFixed)
+            // 会話・討議：行の途中に入っていた話し手の印を、行の頭に出す
+            if (s.isTalk || s.isDiscussion) {
+                val names = s.speakerMap.values
+                val tidied = s.segments.map { g -> g.copy(formatted = g.formatted?.let { Talk.tidy(it, names) }, edited = g.edited?.let { Talk.tidy(it, names) }) }
+                if (tidied != s.segments) s = s.copy(segments = tidied)
+            }
             if (s.recording) s = s.copy(recording = false)
             // タイトル・話し手に入った目に見えない文字（wol.jw.org からのコピーの幅のない空白）を消す
             val zw = Regex("[\u200B-\u200D\uFEFF]")
@@ -346,6 +354,7 @@ object Repo {
                     g.formatModel?.let { put("formatModel", it) }
                     put("polished", g.polished)
                     put("speakerChecked", g.speakerChecked)
+                    put("recheck", g.recheck)
                     g.edited?.let { put("edited", it) }
                     if (g.highlights.isNotEmpty()) put("highlights", JSONArray(g.highlights))
                     put("silent", g.silent)
@@ -383,6 +392,7 @@ object Repo {
                     formatModel = g.optStr("formatModel"),
                     polished = g.optBoolean("polished"),
                     speakerChecked = g.optBoolean("speakerChecked"),
+                    recheck = g.optBoolean("recheck"),
                     edited = g.optStr("edited"),
                     highlights = g.optJSONArray("highlights")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                     silent = g.optBoolean("silent"),

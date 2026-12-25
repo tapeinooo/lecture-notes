@@ -801,6 +801,14 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                         cut = CutSel()
                     }
                     MenuHeader("AI にやり直させる（全部）")
+                    val suspects = remember(s.segments) { Suspect.targets(s) }
+                    MenuItem("👂", "あやしい所だけ聞き直す（${suspects.size}か所）", enabled = suspects.isNotEmpty()) {
+                        menu = false
+                        val marks = suspects.map { it.index }.toSet()
+                        Repo.update(id) { ss -> ss.copy(segments = ss.segments.map { if (it.index in marks) it.copy(recheck = true) else it }) }
+                        Processor.status.value = "${marks.size}か所を、別の AI で聞き直します（今の文は、良くなるまで残ります）"
+                        Processor.wake()
+                    }
                     MenuItem("✨", "整形だけ") {
                         menu = false
                         Repo.update(id) { ss -> ss.copy(segments = ss.segments.map { it.copy(formatted = null, polished = false) }) }
@@ -1604,9 +1612,11 @@ private fun ParaView(
             if (g != null && g.index == editingIndex) {
                 val dt = displayText(g)
                 val first = dt.isNullOrBlank() || dt.trimStart().startsWith(p.text.trimStart())
+                // 話し手の前の改行は、入力欄のすぐ前後では要らない
+                if (run.isNotEmpty() && run.last().text == "\n") run.removeAt(run.size - 1)
                 if (run.isNotEmpty()) { groups.add(run); run = ArrayList() }
                 if (first) groups.add(g)
-            } else run.add(p)
+            } else if (run.isNotEmpty() || p.text != "\n") run.add(p)
         }
         if (run.isNotEmpty()) groups.add(run)
         for (gr in groups) {

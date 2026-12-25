@@ -18,8 +18,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build APK
-        run: ./gradlew --no-daemon assembleRelease -PbuildNumber=${{ github.run_number }}
+      # テストが1つでも失敗したら、APK を作らず Releases にも出さない
+      - name: Test and build APK
+        run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease -PbuildNumber=${{ github.run_number }}
       # main への書き込みだけ Releases に出す（アプリの「更新」はここから取る）
       - name: Publish release
         if: github.ref == 'refs/heads/main'

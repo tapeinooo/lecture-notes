@@ -161,6 +161,9 @@ object Processor {
             }
         }
 
+        // 清書が済んでいるときに、選ばれた所を聞き直す
+        if (online) for (s in sessions) if (recheckStep(s)) return true
+
         if (online && settings.formatEnabled) {
             for (s in sessions) {
                 val batch = pickBatch(s) ?: continue
@@ -228,6 +231,97 @@ object Processor {
         status.value = "${c.model}: $msg"
     }
 
+    /** 1つのモデルで1区間を聞き取る。聖句は「コリント第一9:10」の形に、会話で名前を付けた話し手はその名前にする（あやしい所は残したまま返す） */
+    private fun listen(c: Cand, s: Session, seg: Segment, file: java.io.File, glossary: String): String {
+        val text = timed(c, Role.STT) { to ->
+            when (c.provider) {
+                "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
+                "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
+                "assemblyai" -> AssemblyAI.transcribe(settings.assemblyKey, file, to)
+                "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
+                else -> Gemini.transcribe(
+                    settings.geminiKey, c.model, file,
+                    when {
+                        s.isTalk -> Prompts.sttTalk(glossary, s, seg)
+                        s.isDiscussion -> Prompts.stt(glossary, s, seg) + Prompts.membersNote(app)
+                        else -> Prompts.stt(glossary, s, seg)
+                    }, to,
+                )
+            }
+        }
+        Usage.add(c.key, (seg.endMs - seg.startMs) / 1000.0)
+        used(Role.STT, c)
+        return Talk.applyNames(Scripture.normalizeRefs(text), s.speakerMap)
+    }
+
+    /** 聞き直しても良くならなかった回数（記録ごとに続けて数える。歌や音楽の間、むだに聞き直さないため） */
+    private val relistenMiss = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** 聞き取った文にあやしい所があれば、別の AI でもう一度聞き、良い方を返す（文と、使ったモデル） */
+    private fun relistenIfSuspect(s: Session, seg: Segment, heard: String, c: Cand, file: java.io.File, glossary: String): Pair<String, Cand> {
+        val cleaned = Suspect.clean(heard)
+        if (cleaned.isBlank()) return cleaned to c
+        if (Suspect.reasons(heard).isEmpty()) {
+            relistenMiss.remove(s.id)
+            return cleaned to c
+        }
+        if ((relistenMiss[s.id] ?: 0) >= 3) return cleaned to c
+        val alt = otherEar(c.provider)?.let { relisten(it, s, seg, heard, file, glossary) }
+        relistenMiss[s.id] = if (alt == null) (relistenMiss[s.id] ?: 0) + 1 else 0
+        return alt ?: (cleaned to c)
+    }
+
+    /** 聞き直しに使う、前と違うサービスのモデル。用語や書名を伝えられる Gemini を先に */
+    private fun otherEar(oldProvider: String?): Cand? {
+        val others = usable(Role.STT).filter { it.provider != oldProvider }
+        return others.firstOrNull { it.provider == "gemini" } ?: others.firstOrNull()
+    }
+
+    /** c で1回だけ聞き直す。良くなっていれば（文, モデル）、だめなら null */
+    private fun relisten(c: Cand, s: Session, seg: Segment, old: String, file: java.io.File, glossary: String): Pair<String, Cand>? {
+        activity.value = "あやしい所を聞き直し中（${c.model}）"
+        return try {
+            val new = listen(c, s, seg, file, glossary)
+            if (Suspect.better(old, new)) Suspect.clean(new) to c else null
+        } catch (e: RateLimited) {
+            Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
+            null
+        } catch (e: Exception) {
+            if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404)) Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
+            null
+        }
+    }
+
+    /** メニューの「あやしい所を聞き直す」で選ばれた区間を1つ聞き直す。使える AI がなければ false（印は残り、あとで続きから） */
+    private fun recheckStep(s: Session): Boolean {
+        val seg = s.segments.firstOrNull { it.recheck } ?: return false
+        val raw = seg.raw
+        val file = Repo.audioFile(s.id, seg)
+        val done = { g: Segment -> g.copy(recheck = false) }
+        if (raw.isNullOrBlank() || seg.edited != null || !file.exists()) {
+            Repo.updateSegment(s.id, seg.index, done)
+            return true
+        }
+        val c = otherEar(seg.rawEngine) ?: return false
+        val left = s.segments.count { it.recheck }
+        status.value = "あやしい所を聞き直しています（あと${left}か所）"
+        val alt = relisten(c, s, seg, raw, file, Glossary.load(app))
+        // 無料枠などで断られただけなら、印を残して次のモデルで試す
+        if (alt == null && c !in usable(Role.STT)) return true
+        val text = alt?.first ?: Suspect.clean(raw)
+        Repo.updateSegment(s.id, seg.index) {
+            when {
+                it.raw != raw || it.edited != null || text == it.raw -> done(it)
+                // 文が変わったので、整形からやり直す
+                else -> it.copy(
+                    raw = text, rawEngine = alt?.second?.provider ?: it.rawEngine, rawModel = alt?.second?.model ?: it.rawModel,
+                    formatted = null, formatModel = null, polished = false, recheck = false,
+                )
+            }
+        }
+        return true
+    }
+
     private fun transcribe(s: Session, seg: Segment): Outcome {
         val file = Repo.audioFile(s.id, seg)
         if (!file.exists()) {
@@ -240,27 +334,9 @@ object Processor {
             status.value = "${c.model} で文字起こし中（${fmtClock(seg.startMs)}）"
             activity.value = "清書中（${c.model}）"
             try {
-                val text = timed(c, Role.STT) { to ->
-                    when (c.provider) {
-                        "groq" -> Groq.transcribe(settings.groqKey, c.model, file, Prompts.whisper(glossary, s, seg), to)
-                        "cloudflare" -> Cloudflare.transcribe(settings.cfAccountId, settings.cfToken, file, Prompts.whisper(glossary, s, seg), to)
-                        "assemblyai" -> AssemblyAI.transcribe(settings.assemblyKey, file, to)
-                        "deepgram" -> Deepgram.transcribe(settings.deepgramKey, c.model, file, emptyList(), to) // 日本語の語句ヒントは受け付けないことがあるので、まだ渡さない
-                        else -> Gemini.transcribe(
-                            settings.geminiKey, c.model, file,
-                            when {
-                                s.isTalk -> Prompts.sttTalk(glossary, s, seg)
-                                s.isDiscussion -> Prompts.stt(glossary, s, seg) + Prompts.membersNote(app)
-                                else -> Prompts.stt(glossary, s, seg)
-                            }, to,
-                        )
-                    }
-                }
-                Usage.add(c.key, (seg.endMs - seg.startMs) / 1000.0)
-                used(Role.STT, c)
-                // 聖句は「コリント第一9:10」の形にそろえる
-                // 会話：名前を付けた話し手は、その名前に
-                save(s, seg, Talk.applyNames(Scripture.normalizeRefs(cleanStt(text)), s.speakerMap), c)
+                val heard = listen(c, s, seg, file, glossary)
+                val text = relistenIfSuspect(s, seg, heard, c, file, glossary)
+                save(s, seg, text.first, text.second)
                 return Outcome.DONE
             } catch (e: RateLimited) {
                 Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
@@ -306,19 +382,6 @@ object Processor {
         if (ms >= limitMin * 60_000L) {
             RecorderService.stopWithNotice(app, "文章にならない音が${limitMin}分以上続いたので、録音を止めました（「続きを録音」で再開できます）")
         }
-    }
-
-    /** Whisper が無音などで出しがちな決まり文句を消す */
-    private val hallucinations = listOf(
-        "ご視聴ありがとうございました", "ご清聴ありがとうございました", "チャンネル登録", "お疲れ様でした",
-        "字幕", "最後までご視聴", "おやすみなさい",
-    )
-
-    private fun cleanStt(text: String): String {
-        val t = text.trim()
-        val stripped = t.trim('。', '、', ' ', '　', '!', '！')
-        if (stripped.length <= 25 && hallucinations.any { stripped.contains(it) }) return ""
-        return t
     }
 
     // ---------- 整形 ----------
@@ -434,7 +497,9 @@ object Processor {
         batch.forEachIndexed { i, g ->
             // 「\n」という文字で返ってきた改行を、本当の改行に直す
             // 聖句は「コリント第一9:10」の形にそろえる
-            val out = Talk.applyNames(Scripture.normalizeRefs(fixNewlines(list[i])).trimEnd().trimStart(' ', '\u3000'), s.speakerMap)
+            val named = Talk.applyNames(Scripture.normalizeRefs(fixNewlines(list[i])).trimEnd().trimStart(' ', '\u3000'), s.speakerMap)
+            // 会話・討議：話し手の印をかならず行の頭に出す
+            val out = if (s.isTalk || s.isDiscussion) Talk.tidy(named, s.speakerMap.values) else named
             val ok = Guard.keepsContent(g.raw ?: "", out)
             if (!ok) rejected++
             Repo.updateSegment(s.id, g.index) {
@@ -528,7 +593,7 @@ object Processor {
                     val list = parseSegments(out) ?: throw IllegalStateException("結果を読めません")
                     if (list.size != batch.size) throw IllegalStateException("区間の数が合いません（${list.size}/${batch.size}）")
                     batch.forEachIndexed { i, g ->
-                        val neu = Talk.applyNames(fixNewlines(list[i]).trim(), s.speakerMap)
+                        val neu = Talk.tidy(Talk.applyNames(fixNewlines(list[i]).trim(), s.speakerMap), s.speakerMap.values)
                         // 文字そのものは変わっていないこと（話し手と改行だけ）
                         val ok = Guard.keepsContent(texts[i], neu) && Guard.keepsContent(neu, texts[i])
                         Repo.updateSegment(s.id, g.index) {

@@ -1,12 +1,5 @@
 package app.lecturenotes
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextDecoration
 
 /**
  * 聖句の参照（例「ヨハネ 3:16」「コリント人への第一の手紙9章10節」「十章の五節」）を見つけて、
@@ -46,6 +39,11 @@ object Scripture {
             "創世" to 1, "出エジプト" to 2, "レビ" to 3, "民数" to 4, "申命" to 5,
         )
         older.forEach { (n, b) -> put(n, b) }
+        // 「第一」「第二」の聞き違い（「コリントナイチ9章」「ペテロ大地5:7」）。ふつうの言葉にはならないので、そのまま書名の言い方に入れる
+        listOf("サムエル" to 9, "列王" to 11, "歴代" to 13, "コリント" to 46, "テサロニケ" to 52, "テモテ" to 54, "ペテロ" to 60, "ヨハネ" to 62).forEach { (n, b) ->
+            listOf("ナイチ", "ダイイチ", "ダイチ", "大一", "大地", "代一", "台一", "題一", "第位置").forEach { put(n + it, b) }
+            listOf("ダイニ", "大二", "代二", "台二", "題二", "第に").forEach { put(n + it, b + 1) }
+        }
         // 第一・第二…の付く書（「コリント人への第一の手紙」「第1コリント」「コリント1」など）
         val ordinal = listOf(
             "サムエル" to 9, "サムエル記" to 9, "列王" to 11, "列王記" to 11, "歴代" to 13, "歴代誌" to 13,
@@ -80,6 +78,17 @@ object Scripture {
         put("使徒行伝", 44); put("使徒の活動", 44); put("使徒たちの活動", 44)
         put("黙示録", 66); put("ヨハネの黙示録", 66); put("ヨハネへの啓示", 66); put("啓示の書", 66)
     }
+
+    /**
+     * 書名と音が同じ・似ている、ふつうの言葉（「刑事14:6」＝啓示、「革命4:25」＝格言）。
+     * ふつうの文にも出る言葉なので、「◯章◯節」「◯:◯」のすぐ前にあり、その章・節が実在するときだけ書名とみなす。
+     */
+    private val homophones: List<Pair<String, Int>> = listOf(
+        20 to "革命 確言 各言 核言 隔言 角言 カクゲン 確元", 66 to "刑事 掲示 啓次 計時 継時 形示 ケイジ 啓二 刑示",
+        19 to "紙片 詩片 師編 私編 子編 詩変 シヘン", 44 to "使途 司徒 至徒 シト", 38 to "デカリア デカリヤ セカリヤ セカリア",
+        21 to "伝導の書 電動の書 伝導書", 4 to "民衆記 民数機 民数期", 5 to "新明記 神明記 人命記 真命記 申命期", 1 to "創生記 創成期 創世期 創成記",
+        7 to "裁きびと 捌き人 裁人",
+    ).flatMap { (b, names) -> names.split(' ').map { toKatakana(it) to b } }.sortedByDescending { it.first.length }
 
     /** 用語集から覚えた言い方 → 書の番号 */
     @Volatile private var user: Map<String, Int> = emptyMap()
@@ -132,12 +141,14 @@ object Scripture {
     // ---- 章ごとの節の数（assets/verse_counts.txt。実在しない「10:90」などを見分ける）
     @Volatile private var counts: List<IntArray>? = null
 
+    /** 章ごとの節の数の表を読む（1行1書） */
+    fun loadCounts(lines: List<String>) {
+        counts = lines.filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { line -> line.split(',').map { it.trim().toInt() }.toIntArray() }
+    }
+
     fun init(context: android.content.Context) {
-        counts = runCatching {
-            context.assets.open("verse_counts.txt").bufferedReader().readLines()
-                .filter { it.isNotBlank() && !it.startsWith("#") }
-                .map { line -> line.split(',').map { it.trim().toInt() }.toIntArray() }
-        }.getOrNull()
+        runCatching { loadCounts(context.assets.open("verse_counts.txt").bufferedReader().readLines()) }
         runCatching { setUserAliases(Glossary.load(context)) }
     }
 
@@ -289,6 +300,8 @@ object Scripture {
                     exactBookBefore(p2)?.let { found = it; prefix = p2 }
                 }
             }
+            // 書名と音が同じ、ふつうの言葉（「刑事14:6」）：その章・節が実在するときだけ
+            if (found == null) homophoneBefore(prefix)?.takeIf { exists(it.second, ch, v) }?.let { found = it }
             val gap = prefixRaw.length - prefix.length
             val fb = found
             // 詩編は「23編1節」と言う
@@ -328,6 +341,8 @@ object Scripture {
         anchors.sortBy { it.first }
         for (m in VS_ONLY.findAll(t)) {
             if (!free(m.range)) continue
+            // 討議で記事の節（段落）の朗読を頼むとき（「5節をお願いします」）は、聖句の節ではない
+            if (ASK_READING.matchesAt(t, m.range.last + 1)) continue
             val anc = anchors.lastOrNull { it.first < m.range.first && m.range.first - it.first <= 400 } ?: continue
             val v = m.groupValues[1].toInt()
             val ev = (m.groupValues[2].toIntOrNull() ?: m.groupValues[3].toIntOrNull())?.takeIf { it > v }
@@ -337,6 +352,32 @@ object Scripture {
             taken.add(m.range)
         }
         return out.sortedBy { it.start }
+    }
+
+    private val ASK_READING = Regex("\\s*(?:の?朗読)?\\s*を?、?お願い")
+
+    private fun homophoneBefore(prefix: String): Pair<Int, Int>? {
+        val pk = toKatakana(prefix)
+        return homophones.firstOrNull { pk.endsWith(it.first) }?.let { it.first.length to it.second }
+    }
+
+    /** 「◯:◯」の前に来ても、書名の聞き違いではない言葉 */
+    private val NOT_BOOK = Regex("(?:聖句|朗読|主題|資料|範囲|午前|午後|時刻|時間|前半|後半|最後|最初|次|第|章|節|編|今日|本日|同|等|中|前|後|上|下|間)$")
+
+    /** 章・節の直前にある、書名のようで書名ではない言葉（書名の聞き違いの疑い。「オリンタ第19:19」など） */
+    fun unknownBooks(text: String): List<String> {
+        val t = normalize(text).text
+        val known = findAll(text)
+        val out = ArrayList<String>()
+        for (m in cv.findAll(t)) {
+            val prefix = t.substring(maxOf(0, m.range.first - 14), m.range.first).trimEnd(' ', '　')
+            // カタカナ・漢字の続きだけを見る（ひらがなの助詞のあとの「◯:◯」は、書名を言わなかっただけ）
+            val run = prefix.takeLastWhile { it in 'ァ'..'ヶ' || it == 'ー' || it in '一'..'龥' || it == '々' }
+            if (run.length < 2 || (NOT_BOOK.containsMatchIn(run) && !run.any { it in 'ァ'..'ヶ' })) continue
+            if (bookBefore(prefix) != null || homophoneBefore(prefix) != null) continue
+            out.add(run)
+        }
+        return if (known.isEmpty() && out.isEmpty()) emptyList() else out
     }
 
     // 章だけ・節だけの言い方
@@ -459,19 +500,5 @@ object Scripture {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
-    }
-
-    fun annotate(text: String, linkColor: Color): AnnotatedString = buildAnnotatedString {
-        var pos = 0
-        val style = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
-        for (r in find(text)) {
-            if (r.start < pos) continue
-            append(text.substring(pos, r.start))
-            pushLink(LinkAnnotation.Url(webUrl(r), style))
-            append(text.substring(r.start, r.end))
-            pop()
-            pos = r.end
-        }
-        append(text.substring(pos))
     }
 }
