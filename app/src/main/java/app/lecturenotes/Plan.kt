@@ -157,7 +157,6 @@ object Plan {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 /** 週日の集会の枠を、いつもの流れで一度に作る */
 @Composable
 private fun MidweekCard() {
@@ -212,6 +211,7 @@ private fun MidweekCard() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanScreen(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
