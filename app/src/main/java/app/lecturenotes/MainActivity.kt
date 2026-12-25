@@ -71,6 +71,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings as SettingsIcon
@@ -187,7 +189,7 @@ private val BLACK_SCHEME = darkColorScheme(
 sealed interface Screen {
     data object Home : Screen
     /** openInfo = 情報欄を開いた状態で表示する（新しく録音したとき） */
-    data class Detail(val id: String, val openInfo: Boolean = false, val query: String = "") : Screen
+    data class Detail(val id: String, val openInfo: Boolean = false, val query: String = "", val back: Screen = Home) : Screen
     /** 設定。back は戻る先（録音中の画面から開いたら、そこへ戻る） */
     data class Config(val back: Screen) : Screen
     data class GlossaryEdit(val back: Config) : Screen
@@ -197,6 +199,8 @@ sealed interface Screen {
     data object SoundTestS : Screen
     /** ゴミ箱 */
     data object Trash : Screen
+    /** ほめたい人のまとめ */
+    data object PraiseS : Screen
 }
 
 @Composable
@@ -218,6 +222,7 @@ fun AppRoot() {
         screen = when (val s = screen) {
             is Screen.GlossaryEdit -> s.back
             is Screen.Config -> s.back
+            is Screen.Detail -> s.back
             else -> Screen.Home
         }
     }
@@ -230,7 +235,9 @@ fun AppRoot() {
                 onPlan = { screen = Screen.Plan },
                 onSoundTest = { screen = Screen.SoundTestS },
                 onTrash = { screen = Screen.Trash },
+                onPraise = { screen = Screen.PraiseS },
             )
+            Screen.PraiseS -> PraiseScreen(onBack = { screen = Screen.Home }, onOpen = { id, q -> screen = Screen.Detail(id, query = q, back = Screen.PraiseS) })
             Screen.Trash -> TrashScreen(onBack = { screen = Screen.Home })
             Screen.Plan -> PlanScreen(onBack = { screen = Screen.Home })
             Screen.SoundTestS -> SoundTestScreen(onBack = { screen = Screen.Home })
@@ -238,7 +245,7 @@ fun AppRoot() {
             is Screen.Detail -> androidx.compose.runtime.key(s.id) {
                 DetailScreen(
                     s.id, s.openInfo, s.query,
-                    onBack = { screen = Screen.Home },
+                    onBack = { screen = s.back },
                     onSettings = { screen = Screen.Config(s.copy(openInfo = false)) },
                     onNext = { next -> screen = Screen.Detail(next, openInfo = true) },
                 )
@@ -250,7 +257,7 @@ fun AppRoot() {
 }
 
 @Composable
-private fun Header(
+fun Header(
     title: String, onBack: (() -> Unit)?,
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
@@ -273,7 +280,7 @@ private fun Header(
 // ---------------- 一覧 ----------------
 
 @Composable
-fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}) {
+fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}, onPraise: () -> Unit = {}) {
     val trash by Repo.trash.collectAsState()
     val context = LocalContext.current
     val sessions by Repo.sessions.collectAsState()
@@ -304,6 +311,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
                 homeSearch = !homeSearch
                 if (!homeSearch) homeQuery = ""
             }
+            IconBtn(Icons.Default.Favorite, "ほめたい人") { onPraise() }
             EmojiBtn("🎤", "音のテスト") { onSoundTest() }
             IconBtn(Icons.Default.SettingsIcon, "設定") { onSettings() }
         }
@@ -701,6 +709,13 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     }
     // 会話：名前を付けている話し手
     var renaming by remember { mutableStateOf<String?>(null) }
+    /** 押した印の行の言葉（どの注解かを見分ける） */
+    var renamingLine by remember { mutableStateOf("") }
+    // ほめたい人（会話・討議の印と、話し手から）。長い記録では少しかかるので裏で取り出す
+    val praiseItems by androidx.compose.runtime.produceState<List<Praise.Item>>(emptyList(), s) {
+        value = withContext(Dispatchers.Default) { Praise.items(s, Members.load(context)) }
+    }
+    var praiseOpen by remember { mutableStateOf(false) }
     val play by Player.state.collectAsState()
     val playingHere = play.sessionId == id
     // 記録の中の検索
@@ -823,7 +838,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     }
                     MenuItem("📝", "要約を作り直す", enabled = s.completed) {
                         menu = false
-                        Repo.update(id) { it.copy(summary = null, summaryModel = null) }
+                        Repo.update(id) { it.copy(summary = null, summaryModel = null, praiseHints = null) }
                         Processor.wake()
                     }
                     MenuItem("🔁", "文字起こしから") {
@@ -868,8 +883,8 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 }
             }
         }
-        // 段落より前にある項目（要約の枠）の数
-        val itemOffset = if (s.completed || s.summary != null) 1 else 0
+        // 段落より前にある項目（要約の枠と、ほめたい人の枠）の数
+        val itemOffset = if (s.completed || s.summary != null) 2 else 0
         LaunchedEffect(hits, hitPos) {
             if (hits.isNotEmpty()) listState.animateScrollToItem(hits[hitPos.coerceIn(0, hits.size - 1)] + itemOffset)
         }
@@ -934,7 +949,15 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             }
         }
         if (playingHere) PlayerBar(play)
-        renaming?.let { who -> SpeakerNameBar(who, onDone = { name -> Talk.rename(id, who, name); renaming = null }, onClose = { renaming = null }) }
+        renaming?.let { who ->
+            val item = Praise.at(praiseItems, who, renamingLine)
+            SpeakerNameBar(
+                who, praised = item?.let { it.note != null }, onPraise = { item?.let { Praise.toggle(id, it) } },
+                // 「注解」は、いろいろな人に付いている印なので、押した1つだけ名前にする
+                onDone = { name -> if (who == Praise.UNKNOWN) Praise.nameLine(id, who, renamingLine, name) else Talk.rename(id, who, name); renaming = null },
+                onClose = { renaming = null },
+            )
+        }
         HorizontalDivider()
 
         // キーボードが出て見える範囲が変わったら、カーソルの行を真ん中へ
@@ -994,6 +1017,12 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         ) {
             if (s.completed || s.summary != null) {
                 item(key = "summary") { SummaryCard(s) }
+                item(key = "praise") {
+                    PraiseCard(s, praiseItems, praiseOpen, onToggle = { praiseOpen = !praiseOpen }) { p ->
+                        val row = rows.indexOfFirst { r -> r.pieces.any { it.seg?.index == p.segIndex } && r.text.contains(p.text.take(12)) }
+                        if (row >= 0) scope.launch { listState.animateScrollToItem(row + itemOffset) }
+                    }
+                }
             }
             items(rows.size, key = { rowKeys[it] }) { i ->
                 val para = rows[i]
@@ -1009,7 +1038,8 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     onPhoto = { viewPhoto = it },
                     playing = playingHere && playRow?.first == i,
                     talk = s.isTalk || s.isDiscussion,
-                    onSpeaker = { renaming = it },
+                    onSpeaker = { who, line -> renaming = who; renamingLine = line },
+                    praised = praiseItems.filter { it.note != null },
                     onEdit = { g, cursor -> editCursorY = null; editState = EditState(g.index, displayText(g) ?: "", cursor) },
                     onMark = { Marker.toggleWhole(id, it.index) },
                 ) { g ->
@@ -1342,7 +1372,7 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                         }) { Text("そのまま") }
                         Button(onClick = {
                             askRedo = false
-                            Repo.update(s.id) { it.copy(completed = true, summary = null, summaryModel = null) }
+                            Repo.update(s.id) { it.copy(completed = true, summary = null, summaryModel = null, praiseHints = null) }
                             Processor.wake()
                         }) { Text("作り直す") }
                     }
@@ -1624,7 +1654,8 @@ private fun ParaView(
     query: String,
     playing: Boolean = false,
     talk: Boolean = false,
-    onSpeaker: (String) -> Unit = {},
+    onSpeaker: (String, String) -> Unit = { _, _ -> },
+    praised: List<Praise.Item> = emptyList(),
     photos: List<Pair<Long, java.io.File>> = emptyList(),
     onPhoto: (java.io.File) -> Unit = {},
     onEdit: (Segment, Int) -> Unit,
@@ -1653,11 +1684,14 @@ private fun ParaView(
             if (gr is Segment) Box(Modifier.padding(end = GUTTER)) { editor(gr) }
             else {
                 @Suppress("UNCHECKED_CAST")
-                PiecesText(gr as List<Transcript.Piece>, query, onEdit, onMark, talk, onSpeaker, photos, onPhoto)
+                PiecesText(gr as List<Transcript.Piece>, query, onEdit, onMark, talk, onSpeaker, photos, onPhoto, praised)
             }
         }
     }
 }
+
+/** その位置から行の終わりまで */
+private fun lineAfter(text: String, from: Int) = text.substring(from.coerceAtMost(text.length)).substringBefore('\n')
 
 private data class SegRange(val start: Int, val end: Int, val seg: Segment, val text: String)
 
@@ -1686,15 +1720,16 @@ private fun wordRange(text: String, off: Int): IntRange {
 @Composable
 private fun PiecesText(
     pieces: List<Transcript.Piece>, query: String, onEdit: (Segment, Int) -> Unit, @Suppress("UNUSED_PARAMETER") onMark: (Segment) -> Unit,
-    talk: Boolean = false, onSpeaker: (String) -> Unit = {},
+    talk: Boolean = false, onSpeaker: (String, String) -> Unit = { _, _ -> },
     photos: List<Pair<Long, java.io.File>> = emptyList(), onPhoto: (java.io.File) -> Unit = {},
+    praised: List<Praise.Item> = emptyList(),
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uri = LocalUriHandler.current
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    val built = remember(pieces, cs, query, talk) {
+    val built = remember(pieces, cs, query, talk, praised) {
         val segRanges = ArrayList<SegRange>()
         val urlRanges = ArrayList<Triple<Int, Int, Scripture.Ref>>()
         val hlRanges = ArrayList<HlRange>()
@@ -1751,6 +1786,10 @@ private fun PiecesText(
             if (talk) for (m in Talk.SPEAKER.findAll(scan)) {
                 val g = m.groups[1] ?: continue
                 addStyle(SpanStyle(color = SPEAKER_COLORS[Talk.colorIndex(g.value)], fontWeight = FontWeight.Bold), g.range.first, m.range.last + 1)
+                // ♥ を付けた注解は、名前をうすい桃色に
+                if (praised.isNotEmpty() && Praise.at(praised, g.value, lineAfter(body.text, m.range.last + 1)) != null) {
+                    addStyle(SpanStyle(background = HEART.copy(alpha = 0.28f)), g.range.first, m.range.last + 1)
+                }
                 speakers.add(g.range.first..m.range.last to g.value)
             }
             for (r in Scripture.find(scan)) {
@@ -1916,7 +1955,7 @@ private fun PiecesText(
                                     when {
                                         selRange != null && hl == null -> { selRange = null; selSaved = emptyList() }
                                         url != null -> Scripture.open(context, url.third)
-                                        who != null -> onSpeaker(who.second)
+                                        who != null -> onSpeaker(who.second, lineAfter(built.text.text, who.first.last + 1))
                                         hl != null -> {
                                             // マーカーを選ぶ（同じ語句の範囲をまとめる）
                                             selRange = hl.start until hl.end
@@ -2189,14 +2228,14 @@ private fun MenuItem(emoji: String, label: String, danger: Boolean = false, enab
 
 /** 確定（✓）。いつも右端に置く（右手の親指が届くところ） */
 @Composable
-private fun OkBtn(enabled: Boolean = true, desc: String = "確定", onClick: () -> Unit) {
+fun OkBtn(enabled: Boolean = true, desc: String = "確定", onClick: () -> Unit) {
     FilledIconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
         Icon(Icons.Default.Check, contentDescription = desc)
     }
 }
 
 @Composable
-private fun IconBtn(
+fun IconBtn(
     icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String,
     enabled: Boolean = true, tint: androidx.compose.ui.graphics.Color? = null, onClick: () -> Unit,
 ) {
@@ -3151,22 +3190,29 @@ private fun PlayerBar(play: Player.State) {
 
 /** 会話：話し手に名前を付ける帯（その場で。候補は話し手の一覧から） */
 @Composable
-private fun SpeakerNameBar(who: String, onDone: (String) -> Unit, onClose: () -> Unit) {
+private fun SpeakerNameBar(who: String, praised: Boolean?, onPraise: () -> Unit, onDone: (String) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
     var name by remember(who) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(who) { runCatching { focus.requestFocus() } }
+    // もう名前が付いている人なら、♥ を押すために開くことが多いので、キーボードは出さない
+    LaunchedEffect(who) { if (who.length == 1 || who == Praise.UNKNOWN) runCatching { focus.requestFocus() } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (praised != null) IconBtn(
+                if (praised) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (praised) "♥ を外す" else "♥ を付ける（ほめたい人）",
+                tint = if (praised) HEART else MaterialTheme.colorScheme.outline,
+            ) { onPraise() }
             Text("$who →", color = SPEAKER_COLORS[Talk.colorIndex(who)], fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = name, onValueChange = { name = it },
-                placeholder = { Text("名前（この話の「$who」をすべて変える）") }, singleLine = true,
+                placeholder = { Text(if (who == Praise.UNKNOWN) "この注解をした人の名前" else "名前（この話の「$who」をすべて変える）") }, singleLine = true,
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp).focusRequester(focus),
             )
             IconBtn(Icons.Default.Close, "やめる") { onClose() }
             OkBtn(enabled = name.isNotBlank(), desc = "名前を付ける") { onDone(name.trim()) }
         }
-        val cands = Meta.suggest(name, 6).filter { it != who }
+        val members = remember { Members.load(context) }
+        val cands = suggestNames(name, members).filter { it != who }
         if (cands.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 cands.forEach { c -> AssistChip(onClick = { onDone(c) }, label = { Text(c) }) }

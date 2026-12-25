@@ -66,6 +66,10 @@ data class Session(
     val voiceChanges: List<Long> = emptyList(),
     /** 会話：話し手の印（Ａ など）→ 付けた名前 */
     val speakerMap: Map<String, String> = emptyMap(),
+    /** ♥ を付けた、ほめたい人とその言葉 */
+    val praises: List<Praise.Note> = emptyList(),
+    /** AI が考えた良かった点（Praise.Part の key → 文）。null = まだ */
+    val praiseHints: Map<String, String>? = null,
 ) {
     val durationMs: Long get() = segments.lastOrNull()?.endMs ?: 0L
 
@@ -285,6 +289,7 @@ object Repo {
             segments = gone.map { it.copy(startMs = it.startMs - gStart, endMs = it.endMs - gStart) },
             marks = s0.marks.filter { it.timeMs in gStart until gEnd }.map { it.copy(timeMs = it.timeMs - gStart) },
             voiceChanges = s0.voiceChanges.filter { it in gStart until gEnd }.map { it - gStart },
+            praises = s0.praises.filter { n -> gone.any { it.index == n.part.segIndex } },
             summary = null, summaryModel = null, summaryDurationMs = 0, completed = false,
         )
         runCatching {
@@ -310,6 +315,7 @@ object Repo {
                 },
                 marks = s.marks.mapNotNull { m -> moved(m.timeMs)?.let { m.copy(timeMs = it) } },
                 voiceChanges = s.voiceChanges.mapNotNull { moved(it) },
+                praises = s.praises.filter { it.part.segIndex !in goneIdx },
                 // 中身が変わったので、要約は作り直す
                 summary = null, summaryModel = null, summaryDurationMs = 0,
             )
@@ -357,6 +363,15 @@ object Repo {
         put("labels", JSONArray(s.labels))
         put("voiceChanges", JSONArray(s.voiceChanges))
         put("speakerMap", JSONObject().apply { s.speakerMap.forEach { (k, v) -> put(k, v) } })
+        s.praiseHints?.let { h -> put("praiseHints", JSONObject().apply { h.forEach { (k, v) -> put(k, v) } }) }
+        put("praises", JSONArray().apply {
+            s.praises.forEach { n ->
+                val p = n.part
+                put(JSONObject().put("key", p.key).put("who", p.who).put("title", p.title).put("called", p.called).put("kind", p.kind.name)
+                    .put("text", p.text).apply { p.segIndex?.let { put("seg", it) } }
+                    .put("at", n.at).put("memo", n.memo).put("toldAt", n.toldAt))
+            }
+        })
         put("recording", s.recording)
         put("segments", JSONArray().apply {
             s.segments.forEach { g ->
@@ -431,6 +446,19 @@ object Repo {
             labels = j.optJSONArray("labels")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             voiceChanges = j.optJSONArray("voiceChanges")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
             speakerMap = j.optJSONObject("speakerMap")?.let { o -> o.keys().asSequence().associateWith { k -> o.getString(k) } } ?: emptyMap(),
+            praiseHints = j.optJSONObject("praiseHints")?.let { o -> o.keys().asSequence().associateWith { k -> o.getString(k) } },
+            praises = j.optJSONArray("praises")?.let { a ->
+                (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+                    Praise.Note(
+                        Praise.Part(
+                            o.getString("key"), o.optString("who"), o.optString("title"), o.optString("called"),
+                            runCatching { Praise.Kind.valueOf(o.getString("kind")) }.getOrDefault(Praise.Kind.COMMENT),
+                            o.optString("text"), if (o.has("seg")) o.getInt("seg") else null,
+                        ),
+                        o.optLong("at"), o.optString("memo"), o.optLong("toldAt"),
+                    )
+                }
+            } ?: emptyList(),
         )
     }
 }

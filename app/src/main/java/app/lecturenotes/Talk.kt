@@ -68,7 +68,7 @@ object Talk {
             var hit = false
             for ((k, v) in s.speakerMap) if (v == from) { map[k] = name; hit = true }
             if (!hit) map[from] = name
-            s.copy(
+            Praise.renamed(s, from, name).copy(
                 speakerMap = map,
                 segments = s.segments.map { g ->
                     g.copy(
