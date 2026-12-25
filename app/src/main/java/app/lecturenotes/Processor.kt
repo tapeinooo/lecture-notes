@@ -135,6 +135,12 @@ object Processor {
     private fun updateAutoTitles() {
         for (s in Repo.sessions.value) {
             if (!s.titleAuto) continue
+            // 要約ができていれば、その主題を題にする（出だしの途中で切れた題より分かりやすい）。題はそこで決まり
+            val theme = s.summary?.let(Summary::titleFrom)
+            if (theme != null && theme != s.title) {
+                Repo.update(s.id) { if (it.titleAuto) it.copy(title = theme, titleAuto = false) else it }
+                continue
+            }
             val t = autoTitle(s) ?: continue
             if (t != s.title) Repo.update(s.id) { if (it.titleAuto) it.copy(title = t) else it }
         }
@@ -634,7 +640,7 @@ object Processor {
                 (failures["sum:${s.id}"] ?: 0) < 3
         } ?: return false
         val style = Summary.Style.of(st.summaryStyle)
-        val system = if (s.isTalk) Summary.systemTalk() else Summary.system(style)
+        val system = if (s.isTalk) Summary.systemTalk() else Summary.system(style, s.durationMs)
         val user = Summary.input(s)
         if (user.length < 30) {
             Repo.update(s.id) { it.copy(summary = "（要約するほどの文がありません）", summaryModel = "") }

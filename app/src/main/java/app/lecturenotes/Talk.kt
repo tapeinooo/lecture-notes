@@ -20,7 +20,7 @@ object Talk {
 
     /**
      * 話し手の印をかならず行の頭に出し、同じ人の印が続くものは1つにまとめる。
-     * names = その記録で付けた名前（「Ａ」→「ゆり」など。敬称がなくても見分けられるように）
+     * names = その記録で付けた名前（「Ａ」→「はな」など。敬称がなくても見分けられるように）
      */
     fun tidy(text: String, names: Collection<String> = emptyList()): String {
         if (text.isEmpty()) return text

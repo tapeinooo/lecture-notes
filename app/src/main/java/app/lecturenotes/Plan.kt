@@ -158,6 +158,60 @@ object Plan {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+/** 週日の集会の枠を、いつもの流れで一度に作る */
+@Composable
+private fun MidweekCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val st = remember { Settings(context) }
+    var day by remember {
+        mutableStateOf(Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis)
+    }
+    var start by remember { mutableStateOf(st.midweekStart) }
+    val slots = remember(day, start) { Meetings.midweek(day, start) }
+    var on by remember { mutableStateOf(slots.map { it.on }) }
+    var done by remember { mutableStateOf("") }
+    fun shift(min: Int) { start = (start + min).coerceIn(0, 22 * 60); st.midweekStart = start; done = "" }
+    Column(Modifier.fillMaxWidth()) {
+        Text("週日の集会", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { day -= 86_400_000L; done = "" }) { Text("◀") }
+            Text(fmtDay(day), style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { day += 86_400_000L; done = "" }) { Text("▶") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("始まり", style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { shift(-5) }) { Text("−5分") }
+            Text("%d:%02d".format(start / 60, start % 60), style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { shift(5) }) { Text("+5分") }
+        }
+        slots.forEachIndexed { i, s ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = on[i], onCheckedChange = { c -> on = on.toMutableList().also { it[i] = c }; done = "" })
+                Text(fmtTime(s.startedAt) + "　" + s.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(s.labels.drop(1).joinToString("・"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        Text(
+            "「宝石」「聖書朗読」のほかの題は仮のものです。完了して要約ができると、主題に変わります。録音中は「⏭ 次へ」で次の枠に進めます。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(done, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            Button(
+                onClick = {
+                    val use = slots.filterIndexed { i, _ -> on[i] }
+                    use.forEach { Repo.createPlanned(it.title, it.startedAt, it.labels, it.titleAuto) }
+                    done = "${use.size}件の枠を作りました"
+                },
+                // 同じ枠を二度作らないように、作ったら（日や時刻を変えるまで）押せなくする
+                enabled = done.isEmpty() && on.any { it },
+            ) { Text("✓ 枠を作る") }
+        }
+    }
+}
+
 @Composable
 fun PlanScreen(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
@@ -183,7 +237,9 @@ fun PlanScreen(onBack: () -> Unit) {
             Text("予定から枠を作る", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            item(key = "midweek") { MidweekCard() }
             item {
+                Text("大会などのプログラムから作る", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
                 Text("最初の日", style = MaterialTheme.typography.labelMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { firstDay -= 86_400_000L }) { Text("◀") }

@@ -234,11 +234,15 @@ fun AppRoot() {
             Screen.Trash -> TrashScreen(onBack = { screen = Screen.Home })
             Screen.Plan -> PlanScreen(onBack = { screen = Screen.Home })
             Screen.SoundTestS -> SoundTestScreen(onBack = { screen = Screen.Home })
-            is Screen.Detail -> DetailScreen(
-                s.id, s.openInfo, s.query,
-                onBack = { screen = Screen.Home },
-                onSettings = { screen = Screen.Config(s.copy(openInfo = false)) },
-            )
+            // 「次の話へ」で別の記録に移ったとき、前の記録の画面の状態を持ち越さない
+            is Screen.Detail -> androidx.compose.runtime.key(s.id) {
+                DetailScreen(
+                    s.id, s.openInfo, s.query,
+                    onBack = { screen = Screen.Home },
+                    onSettings = { screen = Screen.Config(s.copy(openInfo = false)) },
+                    onNext = { next -> screen = Screen.Detail(next, openInfo = true) },
+                )
+            }
             is Screen.Config -> SettingsScreen(onBack = { screen = s.back }, onGlossary = { screen = Screen.GlossaryEdit(s) })
             is Screen.GlossaryEdit -> GlossaryScreen(onBack = { screen = s.back })
         }
@@ -659,7 +663,7 @@ private fun UpdateBanner() {
 // ---------------- 記録 ----------------
 
 @Composable
-fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: () -> Unit, onSettings: () -> Unit) {
+fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: () -> Unit, onSettings: () -> Unit, onNext: (String) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessions by Repo.sessions.collectAsState()
@@ -881,11 +885,14 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             )
         }
         NoticeBar()
-        RecordControls(s, isRec, otherRec, live, now, onMark = {
-            val t = live.elapsedMs()
-            Repo.update(id) { it.copy(marks = it.marks + Mark(t, "")) }
-            noteFor = t
-        })
+        val nextSlot = remember(sessions, id) { Meetings.next(sessions, s) }
+        RecordControls(s, isRec, otherRec, live, now, nextSlot?.shownTitle) {
+            // いまの話を完了にして、次の枠（なければ新しい記録）の録音をすぐ始める。前の録音は始めるときに止まる
+            Repo.update(id) { it.copy(completed = true) }
+            val to = nextSlot ?: Repo.create("", Meetings.carriedLabels(s.labels))
+            RecorderService.start(context, to.id)
+            onNext(to.id)
+        }
         // 再生を始める前の確認（突然音が出ないように）
         if (askPlay && !playingHere) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -1215,9 +1222,17 @@ private fun SummaryCard(s: Session) {
 
 /** 画面の上の録音の操作。停止は押し間違えないよう、2回押して止める */
 @Composable
-private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: Live.State, now: Long, onMark: () -> Unit) {
+private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: Live.State, now: Long, nextTitle: String?, onNext: () -> Unit) {
     val context = LocalContext.current
     var stopArmed by remember { mutableStateOf(false) }
+    // 「次へ」も、停止と同じく2回押しで動かす（うっかり押しても録音が切れないように）
+    var nextArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(nextArmed) {
+        if (nextArmed) {
+            delay(3000)
+            nextArmed = false
+        }
+    }
     /** 完了を押したとき、前の要約を作り直すか聞いているところ */
     var askRedo by remember(s.id) { mutableStateOf(false) }
     LaunchedEffect(stopArmed) {
@@ -1236,12 +1251,20 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                 Spacer(Modifier.width(8.dp))
                 LevelBar(Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        stopArmed = false
+                        if (nextArmed) { nextArmed = false; onNext() } else nextArmed = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) { Text(if (nextArmed) "⏭ もう一度" else "⏭ 次へ") }
+                Spacer(Modifier.width(6.dp))
                 Button(
                     onClick = {
                         if (stopArmed) {
                             stopArmed = false
                             RecorderService.stop(context)
-                        } else stopArmed = true
+                        } else { stopArmed = true; nextArmed = false }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (stopArmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer,
@@ -1250,7 +1273,11 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                     contentPadding = PaddingValues(horizontal = 12.dp),
                 ) { Text(if (stopArmed) "■ もう一度" else "■ 停止") }
             }
-            Text(live.engine, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+            Text(
+                if (nextArmed) "もう一度押すと、この話を完了にして、" + (nextTitle?.let { "「$it」" } ?: "新しい話") + "の録音を始めます" else live.engine,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (nextArmed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
             live.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             live.warning?.let {
                 Text(
@@ -2558,6 +2585,9 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                 Section("成員の名前（討議）")
                 MembersSettings()
 
+                Section("まるごとの控え（機種変更・なくしたとき）")
+                FullBackupSettings()
+
                 Section("Google ドライブに控え")
                 DriveBackupSettings()
 
@@ -2581,6 +2611,34 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
             Spacer(Modifier.height(32.dp))
         }
     }
+}
+
+/** 全部の記録（文章・音声・写真）を1つのファイルに書き出す・戻す */
+@Composable
+private fun FullBackupSettings() {
+    val context = LocalContext.current
+    val busy by FullBackup.busy.collectAsState()
+    val msg by FullBackup.message.collectAsState()
+    val live by Live.state.collectAsState()
+    val last = Settings(context).fullBackupAt // 書き出すと msg が変わり、描き直される
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { u -> if (u != null) FullBackup.export(context, u) }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) FullBackup.restore(context, u) }
+    Text(
+        "全部の記録（文章・音声・写真）と用語集・成員の名前・ラベルを、1つのファイルにします。保存先に Google ドライブも選べます。" +
+            "戻すときは、今ある記録はそのままで、ないものだけ足します。API キーは入らないので、新しいスマホでは入れ直してください。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+    )
+    Text(
+        "前回：" + if (last > 0) fmtDate(last) else "まだ書き出していません",
+        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { save.launch(FullBackup.fileName()) }, enabled = busy == null && live.sessionId == null) { Text("📦 書き出す") }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = { open.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) }, enabled = busy == null) { Text("📥 戻す") }
+    }
+    (busy ?: msg).takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 @Composable
