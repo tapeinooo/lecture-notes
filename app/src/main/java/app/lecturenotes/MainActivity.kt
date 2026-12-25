@@ -805,10 +805,13 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                         cut = CutSel()
                     }
                     MenuHeader("AI にやり直させる（全部）")
-                    val suspects = remember(s.segments) { Suspect.targets(s) }
-                    MenuItem("👂", "あやしい所だけ聞き直す（${suspects.size}か所）", enabled = suspects.isNotEmpty()) {
+                    // 長い記録では数えるのに少しかかるので、画面を止めないように裏で数える
+                    val suspects by androidx.compose.runtime.produceState<List<Segment>?>(null, s.segments) {
+                        value = withContext(Dispatchers.Default) { Suspect.targets(s) }
+                    }
+                    MenuItem("👂", "あやしい所だけ聞き直す" + (suspects?.let { "（${it.size}か所）" } ?: "…"), enabled = !suspects.isNullOrEmpty()) {
                         menu = false
-                        val marks = suspects.map { it.index }.toSet()
+                        val marks = suspects.orEmpty().map { it.index }.toSet()
                         Repo.update(id) { ss -> ss.copy(segments = ss.segments.map { if (it.index in marks) it.copy(recheck = true) else it }) }
                         Processor.status.value = "${marks.size}か所を、別の AI で聞き直します（今の文は、良くなるまで残ります）"
                         Processor.wake()
