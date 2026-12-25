@@ -11,6 +11,36 @@ object Talk {
     /** 行の頭の話し手（「Ａ：」「田中：」）。12 文字まで */
     val SPEAKER = Regex("(?m)^[ 　]*([^\\s：:、。「」]{1,12})[：:]")
 
+    private const val TITLED = "[^\\s：:、。「」？！?!]{1,10}(?:兄弟|姉妹|さん|くん|ちゃん)"
+
+    /** 行の途中にある話し手の印の、すぐ前（「…だよね。Ａ：」「…お願いします。田中兄弟：」） */
+    private val MID = Regex(
+        "(?<=[^\\nＡ-Ｚａ-ｚ０-９一-龥ァ-ヶ])[ 　]*(?=[Ａ-Ｚ][：:])|(?<=[。？！?!」）)…])[ 　]*(?=(?:注解|司会|$TITLED)[：:])",
+    )
+
+    /**
+     * 話し手の印をかならず行の頭に出し、同じ人の印が続くものは1つにまとめる。
+     * names = その記録で付けた名前（「Ａ」→「ゆり」など。敬称がなくても見分けられるように）
+     */
+    fun tidy(text: String, names: Collection<String> = emptyList()): String {
+        if (text.isEmpty()) return text
+        var t = MID.replace(text, "\n")
+        for (n in names) if (n.isNotBlank()) t = t.replace(Regex("(?<=[。？！?!」）)…])[ 　]*(?=" + Regex.escape(n) + "[：:])"), "\n")
+        val out = ArrayList<String>()
+        var last: String? = null
+        for (line in t.split('\n')) {
+            val m = SPEAKER.find(line)
+            val who = m?.groupValues?.get(1)
+            if (who != null && who == last) out[out.size - 1] = out.last() + line.substring(m.range.last + 1).trimStart()
+            else out.add(line)
+            last = who
+        }
+        return out.joinToString("\n")
+    }
+
+    /** 文の始めの話し手（なければ null） */
+    fun speakerAt(text: String): MatchResult? = SPEAKER.find(text)?.takeIf { it.range.first == 0 }
+
     /** 話し手の色（名前ごとに決まる） */
     fun colorIndex(name: String): Int {
         val letters = "ＡＢＣＤＥＦＧＨ"

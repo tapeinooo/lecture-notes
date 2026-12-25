@@ -55,6 +55,10 @@ android {
         checkReleaseBuilds = false
         abortOnError = false
     }
+    // 文字を扱う部分（聖句・話し手・段落・あやしい所）の自動テスト。Android の機能は使わない
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -76,4 +80,8 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+
+    testImplementation("junit:junit:4.13.2")
+    // Android の org.json は単体テストでは中身がないので、本物を入れる
+    testImplementation("org.json:json:20240303")
 }
