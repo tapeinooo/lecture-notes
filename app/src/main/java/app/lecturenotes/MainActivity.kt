@@ -3191,6 +3191,7 @@ private fun PlayerBar(play: Player.State) {
 /** 会話：話し手に名前を付ける帯（その場で。候補は話し手の一覧から） */
 @Composable
 private fun SpeakerNameBar(who: String, praised: Boolean?, onPraise: () -> Unit, onDone: (String) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
     var name by remember(who) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     // もう名前が付いている人なら、♥ を押すために開くことが多いので、キーボードは出さない
@@ -3210,7 +3211,8 @@ private fun SpeakerNameBar(who: String, praised: Boolean?, onPraise: () -> Unit,
             IconBtn(Icons.Default.Close, "やめる") { onClose() }
             OkBtn(enabled = name.isNotBlank(), desc = "名前を付ける") { onDone(name.trim()) }
         }
-        val cands = Meta.suggest(name, 6).filter { it != who }
+        val members = remember { Members.load(context) }
+        val cands = suggestNames(name, members).filter { it != who }
         if (cands.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 cands.forEach { c -> AssistChip(onClick = { onDone(c) }, label = { Text(c) }) }

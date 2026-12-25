@@ -188,7 +188,7 @@ private fun PraiseItem(s: Session, i: Praise.Item, members: List<String>, where:
             val cands = remember(p, members) { Praise.candidates(p.called, members) }
             val unsure = p.who.isEmpty() || cands.size > 1
             if (naming || (unsure && (n != null || cands.size > 1))) {
-                NamePicker(p, cands, naming, onNaming = { naming = it }) { Praise.setName(s.id, p, it); naming = false }
+                NamePicker(p, cands, members, naming, onNaming = { naming = it }) { Praise.setName(s.id, p, it); naming = false }
             }
             // 実演：話し手の欄の名前が、文の中の Ａ・Ｂ のどちらか
             if (p.kind == Praise.Kind.DEMO && p.segIndex == null) {
@@ -235,15 +235,19 @@ private fun PraiseItem(s: Session, i: Praise.Item, members: List<String>, where:
     }
 }
 
+/** 名前の候補：前に使った名前と、打った文字を含む成員 */
+fun suggestNames(typed: String, members: List<String>): List<String> =
+    (Meta.suggest(typed, 6) + if (typed.isBlank()) emptyList() else members.filter { it.contains(typed.trim()) && it != typed.trim() }.take(8)).distinct()
+
 @Composable
-private fun NamePicker(p: Praise.Part, cands: List<String>, typing: Boolean, onNaming: (Boolean) -> Unit, onPick: (String) -> Unit) {
+private fun NamePicker(p: Praise.Part, cands: List<String>, members: List<String>, typing: Boolean, onNaming: (Boolean) -> Unit, onPick: (String) -> Unit) {
     var name by remember(p) { mutableStateOf("") }
     val title = Praise.splitTitle(p.called).second
     Column {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("だれ？", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             cands.take(6).forEach { c -> AssistChip(onClick = { onPick(c + title) }, label = { Text(c) }) }
-            if (typing) Meta.suggest(name, 6).filter { it !in cands && it != p.called }.forEach { c -> AssistChip(onClick = { onPick(c) }, label = { Text(c) }) }
+            if (typing) suggestNames(name, members).filter { it !in cands && it != p.called }.forEach { c -> AssistChip(onClick = { onPick(c) }, label = { Text(c) }) }
             else TextButton(onClick = { onNaming(true) }) { Text("名前を入れる") }
         }
         if (typing) Row(verticalAlignment = Alignment.CenterVertically) {
