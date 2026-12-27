@@ -11,6 +11,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashLog.install(this)
         Scripture.init(this) // 聖句の表（保存済みの文を直すときに使うので先に）
         Repo.init(this)
         Meta.init(this)

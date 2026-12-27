@@ -58,6 +58,12 @@ android {
     // 文字を扱う部分（聖句・話し手・段落・あやしい所）の自動テスト。Android の機能は使わない
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // 画面を組み立てるテスト（Robolectric）が、アプリの部品と辞書を読めるように
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.maxHeapSize = "2g"
+            it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+        }
     }
     buildFeatures {
         compose = true
@@ -82,6 +88,11 @@ dependencies {
     implementation("androidx.camera:camera-view:$camerax")
 
     testImplementation("junit:junit:4.13.2")
+    // 画面のテスト（スマホなしで画面を組み立てて動かす）
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation("org.robolectric:robolectric:4.14.1")
     // Android の org.json は単体テストでは中身がないので、本物を入れる
     testImplementation("org.json:json:20240303")
 }
