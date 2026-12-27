@@ -53,7 +53,30 @@ object Summary {
         }
     }
 
-    fun system(style: Style) = """
+    /** これより長い話は、5項目では足りないので、話題ごとに分ける */
+    private const val LONG_MS = 40 * 60_000L
+    private val LONG_FORMAT = """
+【主題】1行（話題の名前を並べない）
+そのあと、話題ごとに（話の順に、4〜6つ）：
+【話題の名前（◯分〜）】（入力の［◯分］を使う）
+・要点を1〜3個
+""".trim()
+
+    private fun formatFor(style: Style, durationMs: Long) =
+        if (durationMs >= LONG_MS && style in listOf(Style.POINTS, Style.TALK)) LONG_FORMAT + if (style == Style.TALK) "\n【実践できること】\n・1〜3個" else ""
+        else style.format
+
+    /** 要約から題を取り出す（【主題】の行。会話の要約なら最初の話題）。なければ null */
+    fun titleFrom(summary: String): String? {
+        val lines = summary.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val i = lines.indexOfFirst { it.startsWith("【主題】") || it.startsWith("【話題】") }
+        if (i < 0) return null
+        val t = lines[i].substringAfter("】").ifBlank { lines.getOrNull(i + 1) ?: "" }
+        if (t.startsWith("【")) return null
+        return t.trim().trimStart('・').replace(Regex("（[^（）]*\\d+:\\d+[^（）]*）"), "").trim().trimEnd('。', '、').take(40).ifBlank { null }
+    }
+
+    fun system(style: Style, durationMs: Long = 0) = """
 あなたは日本語の講演の要約を作る編集者です。講演はエホバの証人の集会・大会のものです。
 規則：
 1. 話された内容だけをもとに要約してください。話されていないことを足さないでください。
@@ -62,7 +85,7 @@ object Summary {
 4. 聖句は、関係する項目の終わりに（コリント第一9:10）のように括弧で添えるだけにしてください。「〜にあるように」「〜で述べられているとおり」などの言い回しで聖句を説明しないでください。
 5. 用語・書名・言い回しは wol.jw.org（新世界訳聖書 2019年改訂版、ものみの塔出版物）の表記に合わせてください。
 6. 次の形で出力してください（項目の行は「・」で始める）：
-${style.format}
+${formatFor(style, durationMs)}
 """.trim()
 
     /** 会話の要約（ラベル「会話」の記録） */
@@ -88,7 +111,8 @@ ${style.format}
 
     /** 要約に渡す本文（段落ごとに［◯分］を付ける） */
     fun input(s: Session): String = buildString {
-        if (s.title.isNotBlank()) append("題：${s.title}\n")
+        // 自動で付けた仮の題（文の出だし）は、そのまま主題にされてしまうので渡さない
+        if (s.title.isNotBlank() && !s.titleAuto) append("題：${s.title}\n")
         if (s.speaker.isNotBlank()) append("話し手：${s.speaker}\n")
         append("\n本文：\n")
         for (p in Transcript.paragraphs(s)) {

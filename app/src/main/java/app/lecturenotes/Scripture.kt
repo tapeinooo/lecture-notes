@@ -344,9 +344,13 @@ object Scripture {
             // 討議で記事の節（段落）の朗読を頼むとき（「5節をお願いします」）は、聖句の節ではない
             if (ASK_READING.matchesAt(t, m.range.last + 1)) continue
             val anc = anchors.lastOrNull { it.first < m.range.first && m.range.first - it.first <= 400 } ?: continue
-            val v = m.groupValues[1].toInt()
-            val ev = (m.groupValues[2].toIntOrNull() ?: m.groupValues[3].toIntOrNull())?.takeIf { it > v }
-            val list = m.groupValues[3].isNotEmpty() && ev != null
+            // 「43、44節」は前の数から（pre）
+            val last = m.groupValues[2].toInt()
+            val pre = m.groupValues[1].toIntOrNull()?.takeIf { it < last && m.groupValues[3].isEmpty() && m.groupValues[4].isEmpty() }
+            if (pre == null && m.groupValues[1].isNotEmpty()) continue
+            val v = pre ?: last
+            val ev = if (pre != null) last else (m.groupValues[3].toIntOrNull() ?: m.groupValues[4].toIntOrNull())?.takeIf { it > v }
+            val list = pre != null || (m.groupValues[4].isNotEmpty() && ev != null)
             val (a, bEnd) = orig(m.range.first, m.range.last + 1)
             out.add(Ref(a, bEnd, anc.second, anc.third, v, ev, exists(anc.second, anc.third, v) && (ev == null || exists(anc.second, anc.third, ev)), list))
             taken.add(m.range)
@@ -382,7 +386,7 @@ object Scripture {
 
     // 章だけ・節だけの言い方
     private val CH_ONLY = Regex("(\\d{1,3})\\s*[章編篇](?!\\s*の?\\s*\\d)")
-    private val VS_ONLY = Regex("(?<![\\d:：])(\\d{1,3})\\s*節$END")
+    private val VS_ONLY = Regex("(?<![\\d:：])(?:(\\d{1,3})\\s*[,，、]\\s*)?(\\d{1,3})\\s*節$END")
 
     /** pos の直前の、登録してある書名にぴったり合う書名（始まりの位置, 書）。聞き間違いの当てはめはしない */
     private fun exactBookAt(t: String, pos: Int): Pair<Int, Int>? {

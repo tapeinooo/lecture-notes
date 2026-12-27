@@ -66,6 +66,10 @@ data class Session(
     val voiceChanges: List<Long> = emptyList(),
     /** 会話：話し手の印（Ａ など）→ 付けた名前 */
     val speakerMap: Map<String, String> = emptyMap(),
+    /** ♥ を付けた、ほめたい人とその言葉 */
+    val praises: List<Praise.Note> = emptyList(),
+    /** AI が考えた良かった点（Praise.Part の key → 文）。null = まだ */
+    val praiseHints: Map<String, String>? = null,
 ) {
     val durationMs: Long get() = segments.lastOrNull()?.endMs ?: 0L
 
@@ -153,34 +157,52 @@ object Repo {
             if (!f.exists()) null else runCatching { fromJson(JSONObject(f.readText())) }.getOrNull()
         } ?: emptyList()
         // 録音中のままアプリが終わっていたものを直す。「\n」の文字で保存された改行も直す
-        val fixed = list.map { s0 ->
-            var s = s0
-            if (s.segments.any { g -> (g.formatted?.contains("\\n") == true) || (g.edited?.contains("\\n") == true) }) {
-                s = s.copy(segments = s.segments.map { g -> g.copy(formatted = g.formatted?.let(::fixNewlines), edited = g.edited?.let(::fixNewlines)) })
-            }
-            // 聖句を「コリント第一9:10」の形にそろえる（自分で直した文も。「◯章◯節」は残さない）
-            val refFixed = s.segments.map { g ->
-                g.copy(
-                    raw = g.raw?.let(Scripture::normalizeRefs),
-                    formatted = g.formatted?.let(Scripture::normalizeRefs),
-                    edited = g.edited?.let(Scripture::normalizeRefs),
-                )
-            }
-            if (refFixed != s.segments) s = s.copy(segments = refFixed)
-            // 会話・討議：行の途中に入っていた話し手の印を、行の頭に出す
-            if (s.isTalk || s.isDiscussion) {
-                val names = s.speakerMap.values
-                val tidied = s.segments.map { g -> g.copy(formatted = g.formatted?.let { Talk.tidy(it, names) }, edited = g.edited?.let { Talk.tidy(it, names) }) }
-                if (tidied != s.segments) s = s.copy(segments = tidied)
-            }
-            if (s.recording) s = s.copy(recording = false)
-            // タイトル・話し手に入った目に見えない文字（wol.jw.org からのコピーの幅のない空白）を消す
-            val zw = Regex("[\u200B-\u200D\uFEFF]")
-            if (zw.containsMatchIn(s.title) || zw.containsMatchIn(s.speaker)) s = s.copy(title = s.title.replace(zw, ""), speaker = s.speaker.replace(zw, ""))
-            if (s !== s0) save(s)
-            s
-        }
+        val fixed = list.map(::repaired)
         _sessions.value = fixed.sortedByDescending { it.startedAt }
+    }
+
+    /** 保存してある記録を、今の形に直す（前の版の名残・途中で終わった録音）。変わったら保存する */
+    private fun repaired(s0: Session): Session {
+        var s = s0
+        if (s.segments.any { g -> (g.formatted?.contains("\\n") == true) || (g.edited?.contains("\\n") == true) }) {
+            s = s.copy(segments = s.segments.map { g -> g.copy(formatted = g.formatted?.let(::fixNewlines), edited = g.edited?.let(::fixNewlines)) })
+        }
+        // 聖句を「コリント第一9:10」の形にそろえる（自分で直した文も。「◯章◯節」は残さない）
+        val refFixed = s.segments.map { g ->
+            g.copy(
+                raw = g.raw?.let(Scripture::normalizeRefs),
+                formatted = g.formatted?.let(Scripture::normalizeRefs),
+                edited = g.edited?.let(Scripture::normalizeRefs),
+            )
+        }
+        if (refFixed != s.segments) s = s.copy(segments = refFixed)
+        // 会話・討議：行の途中に入っていた話し手の印を、行の頭に出す
+        if (s.isTalk || s.isDiscussion) {
+            val names = s.speakerMap.values
+            val tidied = s.segments.map { g -> g.copy(formatted = g.formatted?.let { Talk.tidy(it, names) }, edited = g.edited?.let { Talk.tidy(it, names) }) }
+            if (tidied != s.segments) s = s.copy(segments = tidied)
+        }
+        if (s.recording) s = s.copy(recording = false)
+        // タイトル・話し手に入った目に見えない文字（wol.jw.org からのコピーの幅のない空白）を消す
+        val zw = Regex("[\u200B-\u200D\uFEFF]")
+        if (zw.containsMatchIn(s.title) || zw.containsMatchIn(s.speaker)) s = s.copy(title = s.title.replace(zw, ""), speaker = s.speaker.replace(zw, ""))
+        if (s !== s0) save(s)
+        return s
+    }
+
+    /** 控えから広げた記録を足す。同じ id の記録がもうあれば、今あるものを残す。戻り値は（足した数, 飛ばした数） */
+    @Synchronized
+    fun importSessions(dirs: List<File>): Pair<Int, Int> {
+        var added = 0
+        var skipped = 0
+        for (d in dirs) {
+            val s = runCatching { fromJson(JSONObject(File(d, "session.json").readText())) }.getOrNull()
+            if (s == null || s.id != d.name || dir(s.id).exists()) { skipped++; continue }
+            if (!d.renameTo(dir(s.id))) { skipped++; continue }
+            _sessions.value = (_sessions.value + repaired(s)).sortedByDescending { it.startedAt }
+            added++
+        }
+        return added to skipped
     }
 
     fun dir(id: String) = File(root, id)
@@ -190,10 +212,10 @@ object Repo {
     fun get(id: String): Session? = _sessions.value.firstOrNull { it.id == id }
 
     @Synchronized
-    fun create(title: String): Session {
+    fun create(title: String, labels: List<String> = emptyList()): Session {
         val now = System.currentTimeMillis()
         val id = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))
-        val s = Session(id, title, now, false, emptyList(), emptyList(), titleAuto = title.isBlank())
+        val s = Session(id, title, now, false, emptyList(), emptyList(), labels = labels, titleAuto = title.isBlank())
         dir(id).mkdirs()
         save(s)
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.startedAt }
@@ -202,11 +224,11 @@ object Repo {
 
     /** 予定の枠（タイトルだけの空の記録）を作る。startedAt は予定の日時 */
     @Synchronized
-    fun createPlanned(title: String, startedAt: Long, labels: List<String>): Session {
+    fun createPlanned(title: String, startedAt: Long, labels: List<String>, titleAuto: Boolean = false): Session {
         var id = "plan-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(startedAt))
         var n = 1
         while (get(id) != null || dir(id).exists()) id = "plan-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(startedAt)) + "-" + (++n)
-        val s = Session(id, title, startedAt, false, emptyList(), emptyList(), labels = labels, titleAuto = false)
+        val s = Session(id, title, startedAt, false, emptyList(), emptyList(), labels = labels, titleAuto = titleAuto)
         dir(id).mkdirs()
         save(s)
         _sessions.value = (listOf(s) + _sessions.value).sortedByDescending { it.startedAt }
@@ -267,6 +289,7 @@ object Repo {
             segments = gone.map { it.copy(startMs = it.startMs - gStart, endMs = it.endMs - gStart) },
             marks = s0.marks.filter { it.timeMs in gStart until gEnd }.map { it.copy(timeMs = it.timeMs - gStart) },
             voiceChanges = s0.voiceChanges.filter { it in gStart until gEnd }.map { it - gStart },
+            praises = s0.praises.filter { n -> gone.any { it.index == n.part.segIndex } },
             summary = null, summaryModel = null, summaryDurationMs = 0, completed = false,
         )
         runCatching {
@@ -292,6 +315,7 @@ object Repo {
                 },
                 marks = s.marks.mapNotNull { m -> moved(m.timeMs)?.let { m.copy(timeMs = it) } },
                 voiceChanges = s.voiceChanges.mapNotNull { moved(it) },
+                praises = s.praises.filter { it.part.segIndex !in goneIdx },
                 // 中身が変わったので、要約は作り直す
                 summary = null, summaryModel = null, summaryDurationMs = 0,
             )
@@ -339,6 +363,15 @@ object Repo {
         put("labels", JSONArray(s.labels))
         put("voiceChanges", JSONArray(s.voiceChanges))
         put("speakerMap", JSONObject().apply { s.speakerMap.forEach { (k, v) -> put(k, v) } })
+        s.praiseHints?.let { h -> put("praiseHints", JSONObject().apply { h.forEach { (k, v) -> put(k, v) } }) }
+        put("praises", JSONArray().apply {
+            s.praises.forEach { n ->
+                val p = n.part
+                put(JSONObject().put("key", p.key).put("who", p.who).put("title", p.title).put("called", p.called).put("kind", p.kind.name)
+                    .put("text", p.text).apply { p.segIndex?.let { put("seg", it) } }
+                    .put("at", n.at).put("memo", n.memo).put("toldAt", n.toldAt))
+            }
+        })
         put("recording", s.recording)
         put("segments", JSONArray().apply {
             s.segments.forEach { g ->
@@ -413,6 +446,19 @@ object Repo {
             labels = j.optJSONArray("labels")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             voiceChanges = j.optJSONArray("voiceChanges")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
             speakerMap = j.optJSONObject("speakerMap")?.let { o -> o.keys().asSequence().associateWith { k -> o.getString(k) } } ?: emptyMap(),
+            praiseHints = j.optJSONObject("praiseHints")?.let { o -> o.keys().asSequence().associateWith { k -> o.getString(k) } },
+            praises = j.optJSONArray("praises")?.let { a ->
+                (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+                    Praise.Note(
+                        Praise.Part(
+                            o.getString("key"), o.optString("who"), o.optString("title"), o.optString("called"),
+                            runCatching { Praise.Kind.valueOf(o.getString("kind")) }.getOrDefault(Praise.Kind.COMMENT),
+                            o.optString("text"), if (o.has("seg")) o.getInt("seg") else null,
+                        ),
+                        o.optLong("at"), o.optString("memo"), o.optLong("toldAt"),
+                    )
+                }
+            } ?: emptyList(),
         )
     }
 }

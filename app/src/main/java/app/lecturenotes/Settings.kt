@@ -90,6 +90,20 @@ class Settings(context: Context) {
     var backupAudio by bool("backupAudio", true)
     var backupAudioWifiOnly by bool("backupAudioWifiOnly", true)
 
+    /** 週日の集会の始まり（0時からの分。19:00 = 1140） */
+    var midweekStart: Int
+        get() = p.getInt("midweekStart", 19 * 60)
+        set(v) {
+            p.edit().putInt("midweekStart", v).apply()
+        }
+
+    /** 最後にまるごとの控えを書き出した日時（0 = まだ） */
+    var fullBackupAt: Long
+        get() = p.getLong("fullBackupAt", 0)
+        set(v) {
+            p.edit().putLong("fullBackupAt", v).apply()
+        }
+
     // 話し手の写真：映像の出し方（small 小さく左下・full 全画面・off 出さない）と、タイマー（3秒 か 0＝すぐ）
     var camView by str("camView", "small")
     var camTimer: Int

@@ -167,6 +167,19 @@ object Backup {
                     return true
                 }
             }
+            // 話し手の写真（1枚ずつ。撮った時刻を直すとファイル名が変わるので、撮った日時の方で見分ける）
+            for (s in Repo.sessions.value) {
+                if (s.recording) continue
+                val sent = p.getStringSet("${s.id}.photos", null) ?: emptySet()
+                fun shot(f: File) = f.name.removeSuffix(".jpg").substringAfterLast('_')
+                val f = Photos.list(s.id).firstOrNull { shot(it) !in sent } ?: continue
+                Processor.activity.value = "ドライブに控え中"
+                status.value = "「${s.title}」の写真を送っています"
+                upload(ctx, folderName(ctx, s), "写真_${shot(f)}.jpg", "image/jpeg", f.readBytes())
+                p.edit().putStringSet("${s.id}.photos", sent + shot(f)).apply()
+                status.value = "「${s.title}」の写真を送りました"
+                return true
+            }
         } catch (e: Exception) {
             Cooldown.set("backup", 10 * 60_000L, "ドライブ: ${e.message}")
             status.value = "ドライブに送れません（10分後にもう一度）：${e.message?.take(120)}"

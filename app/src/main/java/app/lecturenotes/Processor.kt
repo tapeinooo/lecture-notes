@@ -135,6 +135,12 @@ object Processor {
     private fun updateAutoTitles() {
         for (s in Repo.sessions.value) {
             if (!s.titleAuto) continue
+            // 要約ができていれば、その主題を題にする（出だしの途中で切れた題より分かりやすい）。題はそこで決まり
+            val theme = s.summary?.let(Summary::titleFrom)
+            if (theme != null && theme != s.title) {
+                Repo.update(s.id) { if (it.titleAuto) it.copy(title = theme, titleAuto = false) else it }
+                continue
+            }
             val t = autoTitle(s) ?: continue
             if (t != s.title) Repo.update(s.id) { if (it.titleAuto) it.copy(title = t) else it }
         }
@@ -527,7 +533,7 @@ object Processor {
     private suspend fun polishLoop() {
         while (true) {
             val worked = try {
-                polishStep() || speakerStep() || summaryStep()
+                polishStep() || speakerStep() || summaryStep() || praiseStep()
             } catch (e: Exception) {
                 polishStatus.value = "仕上げ: ${e.message?.take(120)}"
                 false
@@ -634,7 +640,7 @@ object Processor {
                 (failures["sum:${s.id}"] ?: 0) < 3
         } ?: return false
         val style = Summary.Style.of(st.summaryStyle)
-        val system = if (s.isTalk) Summary.systemTalk() else Summary.system(style)
+        val system = if (s.isTalk) Summary.systemTalk() else Summary.system(style, s.durationMs)
         val user = Summary.input(s)
         if (user.length < 30) {
             Repo.update(s.id) { it.copy(summary = "（要約するほどの文がありません）", summaryModel = "") }
@@ -679,6 +685,62 @@ object Processor {
                 return false
             }
         }
+        return false
+    }
+
+    /** 途中まで考えてもらった良かった点（記録の id → key → 文）。全部そろったら記録に入れる */
+    private val praisePartial = HashMap<String, MutableMap<String, String>>()
+
+    /** 要約まで済んだ会話・討議で、実演や注解の良かった点を1つずつ考えてもらう（ほめるときの手がかり） */
+    private fun praiseStep(): Boolean {
+        val st = settings
+        if (!Net.online(app)) return false
+        val s = Repo.sessions.value.firstOrNull { s ->
+            s.completed && s.summary != null && s.praiseHints == null && !s.recording && (s.isTalk || s.isDiscussion) &&
+                (failures["pr:${s.id}"] ?: 0) < 3
+        } ?: return false
+        val got = praisePartial.getOrPut(s.id) { HashMap() }
+        val asks = Praise.toAsk(Praise.parts(s, Members.load(app)))
+        // 1回に20人分まで
+        val batch = asks.filter { it.key !in got }.take(20)
+        if (batch.isEmpty()) {
+            val keys = asks.map { it.key }.toSet()
+            Repo.update(s.id) { it.copy(praiseHints = got.filterKeys { k -> k in keys }) }
+            praisePartial.remove(s.id)
+            return true
+        }
+        val user = Praise.ask(s, batch)
+        for (c in usable(Role.POLISH).filter { it.provider != "groq" || user.length < 4000 }) {
+            polishStatus.value = "${c.model} で良かった点を探しています（${s.shownTitle}）"
+            polishActivity.value = "良かった点（${c.model}）"
+            try {
+                val out = timed(c, Role.POLISH) { to ->
+                    when (c.provider) {
+                        "groq" -> Groq.chat(st.groqKey, c.model, Praise.SYSTEM, user, fast = false, timeoutMs = to)
+                        "openrouter" -> OpenRouter.chat(st.openRouterKey, c.model, Praise.SYSTEM, user, to)
+                        else -> Gemini.text(st.geminiKey, c.model, Praise.SYSTEM, user, fast = false, timeoutMs = to)
+                    }
+                }
+                Usage.add(c.key)
+                used(Role.POLISH, c)
+                // 数が合わないと別の人の良かった点になってしまうので、使わない
+                val r = parseSegments(out)?.takeIf { it.size == batch.size } ?: throw IllegalStateException("数が合いませんでした")
+                batch.forEachIndexed { i, p -> got[p.key] = Scripture.normalizeRefs(r[i].trim()).take(120) }
+                polishStatus.value = ""
+                return true
+            } catch (e: RateLimited) {
+                Cooldown.set(c.key, e.waitMs, "${c.model}: ${e.message?.take(120)}")
+            } catch (e: Exception) {
+                if (e is HttpError && e.code in listOf(400, 401, 402, 403, 404, 413)) {
+                    Cooldown.set(c.key, 30 * 60_000L, "${c.model}: ${e.message?.take(120)}")
+                    continue
+                }
+                failures["pr:${s.id}"] = (failures["pr:${s.id}"] ?: 0) + 1
+                polishStatus.value = "${c.model} 良かった点: ${e.message?.take(100)}"
+                return false
+            }
+        }
+        polishStatus.value = ""
         return false
     }
 

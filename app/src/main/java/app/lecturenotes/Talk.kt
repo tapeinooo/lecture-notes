@@ -15,12 +15,12 @@ object Talk {
 
     /** 行の途中にある話し手の印の、すぐ前（「…だよね。Ａ：」「…お願いします。田中兄弟：」） */
     private val MID = Regex(
-        "(?<=[^\\nＡ-Ｚａ-ｚ０-９一-龥])[ 　]*(?=[Ａ-Ｚ][：:])|(?<=[。？！?!」）)…])[ 　]*(?=(?:注解|司会|$TITLED)[：:])",
+        "(?<=[^\\nＡ-Ｚａ-ｚ０-９一-龥ァ-ヶ])[ 　]*(?=[Ａ-Ｚ][：:])|(?<=[。？！?!」）)…])[ 　]*(?=(?:注解|司会|$TITLED)[：:])",
     )
 
     /**
      * 話し手の印をかならず行の頭に出し、同じ人の印が続くものは1つにまとめる。
-     * names = その記録で付けた名前（「Ａ」→「ゆり」など。敬称がなくても見分けられるように）
+     * names = その記録で付けた名前（「Ａ」→「はな」など。敬称がなくても見分けられるように）
      */
     fun tidy(text: String, names: Collection<String> = emptyList()): String {
         if (text.isEmpty()) return text
@@ -68,7 +68,7 @@ object Talk {
             var hit = false
             for ((k, v) in s.speakerMap) if (v == from) { map[k] = name; hit = true }
             if (!hit) map[from] = name
-            s.copy(
+            Praise.renamed(s, from, name).copy(
                 speakerMap = map,
                 segments = s.segments.map { g ->
                     g.copy(

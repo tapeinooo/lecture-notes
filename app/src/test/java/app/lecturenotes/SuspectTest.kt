@@ -21,7 +21,7 @@ class SuspectTest {
         assertTrue(Reason.REPEAT in Suspect.reasons("音楽。音楽。音楽。音楽。音楽。"))
         assertTrue(Reason.BOOK in Suspect.reasons("オリンタ第19:19です。"))
         assertTrue(Reason.VERSE in Suspect.reasons("コリント第一10:90です。"))
-        assertTrue(Reason.UNHEARD in Suspect.reasons("お金とか物に…愛を持って"))
+        assertTrue(Reason.UNHEARD in Suspect.reasons("それから…という所です"))
         assertTrue(Reason.SCRIPT in Suspect.reasons("そうです。감사합니다"))
     }
 
@@ -42,13 +42,13 @@ class SuspectTest {
     @Test fun 良くなったときだけ聞き直しを採る() {
         val old = "オリンタ第19:19です。私は自由ですが、すべての人の奴隷になりました。"
         assertTrue(Suspect.better(old, "コリント第一9:19です。私は自由ですが、すべての人の奴隷になりました。"))
-        assertFalse("同じくらいあやしい", Suspect.better(old, "コリンタ札19:19です。私は自由ですが、すべての人の奴隷になりました。"))
+        assertFalse("同じくらいあやしい", Suspect.better(old, "オリンナ札19:19です。私は自由ですが、すべての人の奴隷になりました。"))
         assertFalse("途中で切れている", Suspect.better(old, "コリント第一9:19です。"))
         assertFalse("空", Suspect.better(old, ""))
     }
 
     @Test fun 聞き直す候補から自分で直した所を除く() {
-        val s = TestData.session(null, "そうです。", "お金とか物に…愛を", "聞こえ…ない")
+        val s = TestData.session(null, "そうです。", "それから…という所", "聞こえ…ない")
         val t = s.copy(segments = s.segments.map { if (it.index == 3) it.copy(edited = "聞こえない") else it })
         assertEquals(listOf(2), Suspect.targets(t).map { it.index })
     }
