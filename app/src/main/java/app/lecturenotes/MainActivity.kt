@@ -318,6 +318,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
         NoticeBar()
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text("版 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall)
+            CrashBanner()
             UpdateBanner()
             Spacer(Modifier.height(8.dp))
             Button(
@@ -557,7 +558,7 @@ private fun matchesSession(s: Session, q: String): Boolean {
 
 /** 記録の情報（タイトル・話し手・ラベル・録音日時・録音時間）をその場で直す欄 */
 @Composable
-private fun InfoPanel(s: Session, liveMs: Long?, onClose: () -> Unit) {
+private fun InfoPanel(s: Session, liveMs: Long?, maxHeight: androidx.compose.ui.unit.Dp, onClose: () -> Unit) {
     val labels by Meta.labels.collectAsState()
     Meta.speakers.collectAsState().value // 候補が増えたら描き直す
     var title by remember(s.id) { mutableStateOf(if (s.titleAuto) "" else s.title) }
@@ -571,6 +572,8 @@ private fun InfoPanel(s: Session, liveMs: Long?, onClose: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+            // キーボードが出て狭いときは、この欄の中でスクロールする（録音のボタンと文章の場所を残す）
+            .heightIn(max = maxHeight).verticalScroll(rememberScrollState())
             .padding(8.dp),
     ) {
         OutlinedTextField(
@@ -769,7 +772,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    // 情報欄に使ってよい高さ（画面の高さから、見出し・録音のボタン・下の状態の分を引く）
+    var screenH by remember { mutableStateOf(0) }
+    val infoMax = with(LocalDensity.current) { if (screenH == 0) 500.dp else (screenH.toDp() - 260.dp).coerceAtLeast(130.dp) }
+    Column(Modifier.fillMaxSize().onGloballyPositioned { screenH = it.size.height }) {
         Header(s.shownTitle, onBack, onTitleClick = { showInfo = !showInfo }) {
             IconBtn(Icons.Default.Search, "この記録の中を探す") { searching = !searching; if (!searching) query = "" }
             IconBtn(Icons.Default.SettingsIcon, "設定") { onSettings() }
@@ -889,7 +895,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             if (hits.isNotEmpty()) listState.animateScrollToItem(hits[hitPos.coerceIn(0, hits.size - 1)] + itemOffset)
         }
         if (showInfo) {
-            InfoPanel(s, if (isRec) live.elapsedMs(now) else null) { showInfo = false }
+            InfoPanel(s, if (isRec) live.elapsedMs(now) else null, infoMax) { showInfo = false }
         } else {
             // タイトルの下に、話し手・ラベルを小さく。押すと情報欄を開く
             Text(
@@ -1581,7 +1587,8 @@ private fun Scrollbar(state: androidx.compose.foundation.lazy.LazyListState, mod
         // マーカーの線（スクロールバーの上に、横向きの短い線）
         val lh = 3.dp.toPx()
         for (t in ticks) {
-            val y = tickY(t, total, size.height).coerceIn(lh / 2, size.height - lh / 2)
+            // キーボードが出て高さがほとんどないときは、下の端が上の端より上になり、coerceIn だと落ちる
+            val y = tickY(t, total, size.height).coerceAtMost(size.height - lh / 2).coerceAtLeast(lh / 2)
             drawRect(
                 markerDot(t.color),
                 topLeft = androidx.compose.ui.geometry.Offset(size.width - 13.dp.toPx(), y - lh / 2),
