@@ -120,6 +120,6 @@ object Transcript {
         else Talk.speakerAt(lines.last())?.groupValues?.get(1)
     }
 
-    /** 「12分」「1時間5分」 */
-    fun fmtMinute(m: Long): String = if (m >= 60) "${m / 60}時間${m % 60}分" else "${m}分"
+    /** 「12分」「65分」（右の余白が狭いので、時間には直さない） */
+    fun fmtMinute(m: Long): String = "${m}分"
 }

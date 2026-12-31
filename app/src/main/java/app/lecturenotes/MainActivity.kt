@@ -60,7 +60,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -196,7 +195,9 @@ sealed interface Screen {
     /** 予定から枠を作る */
     data object Plan : Screen
     /** 音のテスト */
-    data object SoundTestS : Screen
+    data class SoundTestS(val back: Screen = Home) : Screen
+    /** はじめての人の案内 */
+    data class SetupS(val back: Screen = Home) : Screen
     /** ゴミ箱 */
     data object Trash : Screen
     /** ほめたい人のまとめ */
@@ -223,6 +224,8 @@ fun AppRoot() {
             is Screen.GlossaryEdit -> s.back
             is Screen.Config -> s.back
             is Screen.Detail -> s.back
+            is Screen.SoundTestS -> s.back
+            is Screen.SetupS -> s.back
             else -> Screen.Home
         }
     }
@@ -233,14 +236,16 @@ fun AppRoot() {
                 onOpen = { id, info, q -> screen = Screen.Detail(id, info, q) },
                 onSettings = { screen = Screen.Config(Screen.Home) },
                 onPlan = { screen = Screen.Plan },
-                onSoundTest = { screen = Screen.SoundTestS },
+                onSoundTest = { screen = Screen.SoundTestS() },
+                onSetup = { screen = Screen.SetupS() },
                 onTrash = { screen = Screen.Trash },
                 onPraise = { screen = Screen.PraiseS },
             )
             Screen.PraiseS -> PraiseScreen(onBack = { screen = Screen.Home }, onOpen = { id, q -> screen = Screen.Detail(id, query = q, back = Screen.PraiseS) })
             Screen.Trash -> TrashScreen(onBack = { screen = Screen.Home })
             Screen.Plan -> PlanScreen(onBack = { screen = Screen.Home })
-            Screen.SoundTestS -> SoundTestScreen(onBack = { screen = Screen.Home })
+            is Screen.SoundTestS -> SoundTestScreen(onBack = { screen = s.back })
+            is Screen.SetupS -> SetupScreen(onBack = { screen = s.back }, onTry = { screen = Screen.SoundTestS(s) }, onFinish = { screen = Screen.Home })
             // 「次の話へ」で別の記録に移ったとき、前の記録の画面の状態を持ち越さない
             is Screen.Detail -> androidx.compose.runtime.key(s.id) {
                 DetailScreen(
@@ -250,10 +255,20 @@ fun AppRoot() {
                     onNext = { next -> screen = Screen.Detail(next, openInfo = true) },
                 )
             }
-            is Screen.Config -> SettingsScreen(onBack = { screen = s.back }, onGlossary = { screen = Screen.GlossaryEdit(s) })
+            is Screen.Config -> SettingsScreen(onBack = { screen = s.back }, onGlossary = { screen = Screen.GlossaryEdit(s) }, onSetup = { screen = Screen.SetupS(s) })
             is Screen.GlossaryEdit -> GlossaryScreen(onBack = { screen = s.back })
         }
     }
+}
+
+/**
+ * スマホの文字を大きくしていても、狭い所の文字だけは max 倍までにする（切れたり、ボタンが潰れたりしないように）。
+ * 記録の文章には使わない。
+ */
+@Composable
+fun androidx.compose.ui.text.TextStyle.capped(max: Float): androidx.compose.ui.text.TextStyle {
+    val k = LocalDensity.current.fontScale
+    return if (k <= max) this else copy(fontSize = fontSize * (max / k), lineHeight = lineHeight * (max / k))
 }
 
 @Composable
@@ -266,7 +281,7 @@ fun Header(
         if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る") }
         Text(
             title,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleLarge.capped(1.3f),
             modifier = Modifier.weight(1f)
                 .let { if (onTitleClick != null) it.clickable(onClick = onTitleClick) else it }
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -280,7 +295,7 @@ fun Header(
 // ---------------- 一覧 ----------------
 
 @Composable
-fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}, onPraise: () -> Unit = {}) {
+fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}, onPraise: () -> Unit = {}, onSetup: () -> Unit = {}) {
     val trash by Repo.trash.collectAsState()
     val context = LocalContext.current
     val sessions by Repo.sessions.collectAsState()
@@ -321,6 +336,9 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
             Text("版 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall)
             CrashBanner()
             UpdateBanner()
+            // はじめての人の案内（キーが入っている人・終えた人・閉じた人には出さない）
+            var setupOpen by remember { mutableStateOf(!homeSt.setupDone) }
+            if (setupOpen && live.sessionId == null) SetupCard(homeSt, onOpen = onSetup) { homeSt.setupDone = true; setupOpen = false }
             Spacer(Modifier.height(8.dp))
             // 録音中は、同じ場所を「録音中の画面へ戻る」にする（1回押しただけで、いまの録音が止まらないように）
             val recId = live.sessionId?.takeIf { r -> sessions.any { it.id == r } }
@@ -793,6 +811,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             editState?.let { Edits.keep(id, it) }
         }
     }
+    // 初めて使う人に、押すと直せる・なぞるとマーカーを1回だけ知らせる（直してみたら、もう出さない）
+    val hintSt = remember { Settings(context) }
+    var hint by remember { mutableStateOf(!hintSt.hintSeen) }
+    LaunchedEffect(editState != null) { if (editState != null && hint) { hint = false; hintSt.hintSeen = true } }
     /** 全部やり直すのを確かめているところ（null = 聞いていない） */
     var askRedo by remember(id) { mutableStateOf<RedoKind?>(null) }
     // 段落ごとの変わらない名前（上の段落が増えても、下の段落の状態がずれないように）
@@ -966,24 +988,27 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         }
         // 再生を始める前の確認（突然音が出ないように）
         if (askPlay && !playingHere) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                Text(
-                    "▶ 録音を再生する？（音が出ます）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                IconBtn(Icons.Default.Close, "やめる") { askPlay = false }
-                // いま画面のいちばん上に見えている段落から
-                TextButton(onClick = {
-                    askPlay = false
-                    val i = (listState.firstVisibleItemIndex - itemOffset).coerceIn(0, (rows.size - 1).coerceAtLeast(0))
-                    Player.play(context, id, rows.getOrNull(i)?.startMs ?: 0)
-                }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("見ている所から") }
-                FilledIconButton(
-                    onClick = { askPlay = false; Player.play(context, id, 0) },
-                    modifier = Modifier.size(40.dp),
-                ) { Icon(Icons.Default.PlayArrow, contentDescription = "最初から再生する") }
+            val ask: @Composable (Modifier) -> Unit = { m ->
+                Text("▶ 録音を再生する？（音が出ます）", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, modifier = m)
+            }
+            // 文字が大きいときは、文を上の段に分ける
+            val big = LocalDensity.current.fontScale > 1.2f
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                if (big) ask(Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    if (big) Spacer(Modifier.weight(1f)) else ask(Modifier.weight(1f))
+                    IconBtn(Icons.Default.Close, "やめる") { askPlay = false }
+                    // いま画面のいちばん上に見えている段落から
+                    TextButton(onClick = {
+                        askPlay = false
+                        val i = (listState.firstVisibleItemIndex - itemOffset).coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+                        Player.play(context, id, rows.getOrNull(i)?.startMs ?: 0)
+                    }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("見ている所から") }
+                    FilledIconButton(
+                        onClick = { askPlay = false; Player.play(context, id, 0) },
+                        modifier = Modifier.size(40.dp),
+                    ) { Icon(Icons.Default.PlayArrow, contentDescription = "最初から再生する") }
+                }
             }
         }
         // 全部やり直す前の確認
@@ -1028,6 +1053,15 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             )
         }
         HorizontalDivider()
+
+        // ほかの帯が出ている間・録音中は、場所を取らないよう出さない
+        if (hint && !isRec && cut == null && askRedo == null && !askPlay && !searching && renaming == null && rows.any { it.text.length > 1 }) Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp),
+        ) {
+            Text("文を押すと直せます。横になぞるとマーカーを引けます。", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
+            IconBtn(Icons.Default.Close, "ヒントを閉じる") { hint = false; hintSt.hintSeen = true }
+        }
 
         // キーボードが出て見える範囲が変わったら、カーソルの行を真ん中へ
         // キーボードが出たら1回だけ、カーソルの行を真ん中へ（ほかのことで高さが変わっても動かさない）
@@ -1379,6 +1413,10 @@ private fun SummaryCard(s: Session) {
     }
 }
 
+/** ボタンの文字。大きい文字でも2行に折れないようにする */
+@Composable
+private fun BtnText(text: String) = Text(text, style = MaterialTheme.typography.labelLarge.capped(1.6f), maxLines = 1, softWrap = false)
+
 /** 画面の上の録音の操作。停止は押し間違えないよう、2回押して止める */
 @Composable
 private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: Live.State, now: Long, nextTitle: String?, onNext: () -> Unit) {
@@ -1410,23 +1448,19 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (isRec) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RecDot(blink = true, size = 12.dp)
-                Spacer(Modifier.width(6.dp))
-                // 録音中の時間は、音のゲージと同じ緑
-                Text(fmtClock(live.elapsedMs(now)), color = androidx.compose.ui.graphics.Color(0xFF2FB65C), fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                LevelBar(Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
+            val nextBtn: @Composable (Modifier) -> Unit = { m ->
                 OutlinedButton(
+                    modifier = m,
                     onClick = {
                         stopArmed = false
                         if (nextArmed) { nextArmed = false; onNext() } else nextArmed = true
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp),
-                ) { Text(if (nextArmed) "⏭ もう一度" else "⏭ 次へ") }
-                Spacer(Modifier.width(6.dp))
+                ) { BtnText(if (nextArmed) "⏭ もう一度" else "⏭ 次へ") }
+            }
+            val stopBtn: @Composable (Modifier) -> Unit = { m ->
                 Button(
+                    modifier = m,
                     onClick = {
                         if (stopArmed) {
                             stopArmed = false
@@ -1438,7 +1472,32 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                         contentColor = if (stopArmed) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onErrorContainer,
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp),
-                ) { Text(if (stopArmed) "■ もう一度" else "■ 停止") }
+                ) { BtnText(if (stopArmed) "■ もう一度" else "■ 停止") }
+            }
+            val k = LocalDensity.current.fontScale
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // 「もう一度」に変わっても1行に入る幅があれば横1列、なければボタンを下の段に
+                val oneRow = maxWidth >= (124 + 195 * k).dp
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RecDot(blink = true, size = 12.dp)
+                        Spacer(Modifier.width(6.dp))
+                        // 録音中の時間は、音のゲージと同じ緑
+                        Text(fmtClock(live.elapsedMs(now)), color = androidx.compose.ui.graphics.Color(0xFF2FB65C), fontWeight = FontWeight.Bold, maxLines = 1)
+                        Spacer(Modifier.width(8.dp))
+                        LevelBar(Modifier.weight(1f))
+                        if (oneRow) {
+                            Spacer(Modifier.width(8.dp))
+                            nextBtn(Modifier)
+                            Spacer(Modifier.width(6.dp))
+                            stopBtn(Modifier)
+                        }
+                    }
+                    if (!oneRow) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        nextBtn(Modifier.weight(1f))
+                        stopBtn(Modifier.weight(1f))
+                    }
+                }
             }
             Text(
                 if (nextArmed) "もう一度押すと、この話を完了にして、" + (nextTitle?.let { "「$it」" } ?: "新しい話") + "の録音を始めます" else live.engine,
@@ -1463,19 +1522,21 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                 TextButton(onClick = { Repo.update(s.id) { it.copy(completed = false) } }) { Text("完了を取り消す") }
             }
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val startBtn: @Composable (Modifier) -> Unit = { m ->
                 Button(
                     onClick = {
                         if (otherRec && !switchArmed) switchArmed = true
                         else { switchArmed = false; RecorderService.start(context, s.id) }
                     },
                     // ほかの記録を録音中なら、それを止めてから始める
-                    modifier = Modifier.weight(2f),
+                    modifier = m,
                 ) {
                     RecDot(size = 12.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (otherRec && switchArmed) "もう一度" else if (s.segments.isEmpty()) "録音を始める" else "続きを録音する")
+                    BtnText(if (otherRec && switchArmed) "もう一度" else if (s.segments.isEmpty()) "録音を始める" else "続きを録音する")
                 }
+            }
+            val doneBtn: @Composable (Modifier) -> Unit = { m ->
                 // 完了：この話にもう録音を足さない。仕上げが済んだら要約を作る
                 if (s.segments.isNotEmpty()) {
                     OutlinedButton(
@@ -1487,8 +1548,19 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                                 Processor.wake()
                             }
                         },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("✓ 完了") }
+                        modifier = m,
+                    ) { BtnText("✓ 完了") }
+                }
+            }
+            val k = LocalDensity.current.fontScale
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // 横に並べて1行ずつに入らなければ、上下に並べる
+                if ((maxWidth - 8.dp) / 3 >= (50 + 43 * k).dp) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    startBtn(Modifier.weight(2f))
+                    if (s.segments.isNotEmpty()) doneBtn(Modifier.weight(1f))
+                } else Column {
+                    startBtn(Modifier.fillMaxWidth())
+                    doneBtn(Modifier.fillMaxWidth())
                 }
             }
             if (askRedo) {
@@ -2149,7 +2221,7 @@ private fun PiecesText(
                         val top = with(density) { l.getLineTop(line).toDp() }
                         Text(
                             label,
-                            fontSize = 10.sp,
+                            fontSize = 10.sp * minOf(1f, 1.4f / density.fontScale),
                             color = cs.outline.copy(alpha = 0.7f),
                             modifier = Modifier.offset(y = top + 4.dp),
                             maxLines = 1,
@@ -2176,12 +2248,14 @@ private fun PiecesText(
         // マーカーを選んでいるときの小さな操作。ふだんは段落のすぐ下、そこが画面の外なら、見えている所の下の方に浮かせる
         if (selRange != null) {
             val barH = 44.dp
-            Spacer(Modifier.height(with(density) { textH.toDp() } + barH))
+            val gap = 14.dp // 終わりの ● が隠れないように
+            Spacer(Modifier.height(with(density) { textH.toDp() } + gap + barH))
             Surface(
                 color = cs.surfaceVariant, shape = RoundedCornerShape(22.dp), shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth().padding(end = GUTTER).height(barH).offset {
                     val h = barH.toPx()
-                    val y = if (textH + h <= seenBottom + 2f) textH.toFloat()
+                    val low = textH + gap.toPx()
+                    val y = if (low + h <= seenBottom + 2f) low
                     else (seenBottom - h - 56.dp.toPx()).coerceAtLeast(seenTop).coerceIn(0f, textH.toFloat())
                     androidx.compose.ui.unit.IntOffset(0, y.toInt())
                 },
@@ -2415,7 +2489,8 @@ fun IconBtn(
 @Composable
 private fun EmojiBtn(emoji: String, desc: String, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp).semantics { contentDescription = desc }) {
-        Text(emoji, fontSize = 20.sp, modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.3f })
+        // ボタンの大きさは決まっているので、絵文字も文字の大きさに合わせて大きくしない
+        Text(emoji, fontSize = with(LocalDensity.current) { 20.dp.toSp() }, modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.3f })
     }
 }
 
@@ -2492,7 +2567,7 @@ private fun NoteBar(timeMs: Long, onSave: (String) -> Unit, onClose: () -> Unit)
 // ---------------- 設定 ----------------
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit, onSetup: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
@@ -2523,12 +2598,13 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Header("設定", onBack)
         val tabs = listOf("よく使う", "AI モデル", "録音・整形", "最初の設定")
-        TabRow(selectedTabIndex = tab) {
+        // 名前が切れないよう、入りきらないときは横に動かせるタブにする
+        androidx.compose.material3.ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
             tabs.forEachIndexed { i, t ->
                 Tab(
                     selected = tab == i,
                     onClick = { tab = i; st.settingsTab = i },
-                    text = { Text(t, maxLines = 1, fontSize = 13.sp) },
+                    text = { Text(t, maxLines = 1, softWrap = false, fontSize = 13.sp * minOf(1f, 1.2f / LocalDensity.current.fontScale)) },
                 )
             }
         }
@@ -2733,6 +2809,7 @@ fun SettingsScreen(onBack: () -> Unit, onGlossary: () -> Unit) {
                 }
                 else -> {
                 Section("API キー（無料で取れます）")
+                OutlinedButton(onClick = onSetup) { Text("はじめての人の案内を開く") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = showKeys, onCheckedChange = { showKeys = it })
                     Text("キーを表示", Modifier.padding(start = 8.dp))
@@ -3375,12 +3452,16 @@ private fun SpeakerNameBar(who: String, praised: Boolean?, onPraise: () -> Unit,
             Text("$who →", color = SPEAKER_COLORS[Talk.colorIndex(who)], fontWeight = FontWeight.Bold)
             OutlinedTextField(
                 value = name, onValueChange = { name = it },
-                placeholder = { Text(if (who == Praise.UNKNOWN) "この注解をした人の名前" else "名前（この話の「$who」をすべて変える）") }, singleLine = true,
+                placeholder = { Text("名前", maxLines = 1) }, singleLine = true,
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp).focusRequester(focus),
             )
             IconBtn(Icons.Default.Close, "やめる") { onClose() }
             OkBtn(enabled = name.isNotBlank(), desc = "名前を付ける") { onDone(name.trim()) }
         }
+        Text(
+            if (who == Praise.UNKNOWN) "この注解をした人の名前を入れます" else "この話の「$who」が、すべてこの名前に変わります",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
         val members = remember { Members.load(context) }
         val cands = suggestNames(name, members).filter { it != who }
         if (cands.isNotEmpty()) {

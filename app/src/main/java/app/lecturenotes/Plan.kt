@@ -232,10 +232,7 @@ fun PlanScreen(onBack: () -> Unit) {
     fun dayLabel(d: Int) = fmtDay(firstDay + d * 86_400_000L)
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("←") }
-            Text("予定から枠を作る", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        }
+        Header("予定から枠を作る", onBack)
         LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             item(key = "midweek") { MidweekCard() }
             item {

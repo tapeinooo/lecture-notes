@@ -181,10 +181,7 @@ fun SoundTestScreen(onBack: () -> Unit) {
     val recording = live.sessionId != null
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("←") }
-            Text("音のテスト", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        }
+        Header("音のテスト", onBack)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Text(
                 "話が始まって声が聞こえているときに試してください。いまのマイクの取り方：${MicSource.of(st.micSource).label}" +
@@ -226,6 +223,8 @@ fun SoundTestScreen(onBack: () -> Unit) {
                                 dg?.let { "Deepgram" to it },
                                 aa?.let { "AssemblyAI" to it },
                             )
+                            // 「はじめに」の最後の1歩。AI で文字になったら、案内は終わり
+                            if (texts.drop(1).any { SoundTest.score(it.second) > 0 }) st.setupDone = true
                         } catch (e: Exception) {
                             error = e.message ?: "失敗しました"
                         }

@@ -98,12 +98,18 @@ object NotesSync {
         return if (r.code == 200) JSONObject(r.body).optString("sha").ifEmpty { null } else null
     }
 
+    /** 送る人の名前。リポジトリの持ち主にする（メールアドレスは出さない） */
+    private fun committer(st: Settings): JSONObject {
+        val owner = st.notesRepo.trim().substringBefore('/')
+        return JSONObject().put("name", owner).put("email", "$owner@users.noreply.github.com")
+    }
+
     private fun put(ctx: Context, st: Settings, path: String, text: String, message: String) {
         val p = prefs(ctx)
         fun body(sha: String?) = JSONObject()
             .put("message", message)
             .put("content", Base64.encodeToString(text.toByteArray(), Base64.NO_WRAP))
-            .put("committer", JSONObject().put("name", "tapeinooo").put("email", "tapeinooo@users.noreply.github.com"))
+            .put("committer", committer(st))
             .apply { if (sha != null) put("sha", sha) }
         var r = call(st, "PUT", "/contents/${enc(path)}", body(p.getString("sha:$path", null)))
         // 覚えていた sha が古い（ほかで変わった・消えた）ときは、取り直してもう一度
@@ -118,7 +124,7 @@ object NotesSync {
         val s = p.getString("sha:$path", null) ?: sha(st, path)
         if (s != null) {
             val r = call(st, "DELETE", "/contents/${enc(path)}", JSONObject().put("message", "消す：$path").put("sha", s)
-                .put("committer", JSONObject().put("name", "tapeinooo").put("email", "tapeinooo@users.noreply.github.com")))
+                .put("committer", committer(st)))
             if (r.code !in 200..299 && r.code != 404) throw HttpError(r.code, r.body.take(200))
         }
         p.edit().remove("sha:$path").remove("hash:$path").apply()

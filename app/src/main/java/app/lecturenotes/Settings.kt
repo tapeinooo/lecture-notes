@@ -114,7 +114,7 @@ class Settings(context: Context) {
 
     // Claude に読ませるための控え（自分だけの非公開の GitHub リポジトリ）
     var notesEnabled by bool("notesEnabled", false)
-    var notesRepo by str("notesRepo", "tapeinooo/tapei-notes")
+    var notesRepo by str("notesRepo", "")
     var notesToken by str("notesToken", "")
     /** 送らないラベル */
     var notesExclude: Set<String>
@@ -166,6 +166,14 @@ class Settings(context: Context) {
 
     /** マーカーのいまの色（g 緑・y 黄・r 赤） */
     var markerColor by str("markerColor", "g")
+
+    /** はじめての人の案内（Setup）：前からの人かを見分けたか・確かめたか・終えたか（閉じたか） */
+    var setupInit by bool("setupInit", false)
+    var setupChecked by bool("setupChecked", false)
+    var setupDone by bool("setupDone", false)
+
+    /** 記録の画面の「押すと直す・なぞるとマーカー」のヒントを見たか */
+    var hintSeen by bool("hintSeen", false)
 
     /** 声の変わり目を見つけて、段落を区切る参考にする */
     var voiceChangeHints by bool("voiceChangeHints", true)
