@@ -188,7 +188,9 @@ private val BLACK_SCHEME = darkColorScheme(
 sealed interface Screen {
     data object Home : Screen
     /** openInfo = 情報欄を開いた状態で表示する（新しく録音したとき） */
-    data class Detail(val id: String, val openInfo: Boolean = false, val query: String = "", val back: Screen = Home) : Screen
+    data class Detail(val id: String, val openInfo: Boolean = false, val query: String = "", val back: Screen = Home,
+        /** 開いたら飛ぶ所：探した言葉の何番目か・マーカーの何番目か（-1 = 飛ばない） */
+        val hit: Int = 0, val mark: Int = -1) : Screen
     /** 設定。back は戻る先（録音中の画面から開いたら、そこへ戻る） */
     data class Config(val back: Screen) : Screen
     data class GlossaryEdit(val back: Config) : Screen
@@ -202,6 +204,8 @@ sealed interface Screen {
     data object Trash : Screen
     /** ほめたい人のまとめ */
     data object PraiseS : Screen
+    /** マーカーのまとめ */
+    data object MarkersS : Screen
 }
 
 @Composable
@@ -238,10 +242,13 @@ fun AppRoot() {
                 onPlan = { screen = Screen.Plan },
                 onSoundTest = { screen = Screen.SoundTestS() },
                 onSetup = { screen = Screen.SetupS() },
+                onMarkers = { screen = Screen.MarkersS },
+                onHit = { id, q, n -> screen = Screen.Detail(id, query = q, hit = n) },
                 onTrash = { screen = Screen.Trash },
                 onPraise = { screen = Screen.PraiseS },
             )
             Screen.PraiseS -> PraiseScreen(onBack = { screen = Screen.Home }, onOpen = { id, q -> screen = Screen.Detail(id, query = q, back = Screen.PraiseS) })
+            Screen.MarkersS -> MarkersScreen(onBack = { screen = Screen.Home }, onOpen = { id, n -> screen = Screen.Detail(id, back = Screen.MarkersS, mark = n) })
             Screen.Trash -> TrashScreen(onBack = { screen = Screen.Home })
             Screen.Plan -> PlanScreen(onBack = { screen = Screen.Home })
             is Screen.SoundTestS -> SoundTestScreen(onBack = { screen = s.back })
@@ -253,6 +260,7 @@ fun AppRoot() {
                     onBack = { screen = s.back },
                     onSettings = { screen = Screen.Config(s.copy(openInfo = false)) },
                     onNext = { next -> screen = Screen.Detail(next, openInfo = true) },
+                    initialHit = s.hit, initialMark = s.mark,
                 )
             }
             is Screen.Config -> SettingsScreen(onBack = { screen = s.back }, onGlossary = { screen = Screen.GlossaryEdit(s) }, onSetup = { screen = Screen.SetupS(s) })
@@ -294,8 +302,20 @@ fun Header(
 
 // ---------------- 一覧 ----------------
 
+/** 記録を見て一覧に戻ったときのために、探していた言葉と見ていた所を覚えておく */
+object HomeKeep {
+    var query by mutableStateOf("")
+    var searching by mutableStateOf(false)
+    var found: Search.Result? = null
+    var index = 0
+    var offset = 0
+
+    fun reset() { query = ""; searching = false; found = null; index = 0; offset = 0 }
+}
+
 @Composable
-fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}, onPraise: () -> Unit = {}, onSetup: () -> Unit = {}) {
+fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit, onPlan: () -> Unit, onSoundTest: () -> Unit, onTrash: () -> Unit = {}, onPraise: () -> Unit = {}, onSetup: () -> Unit = {},
+    onMarkers: () -> Unit = {}, onHit: (String, String, Int) -> Unit = { id, q, _ -> onOpen(id, false, q) }) {
     val trash by Repo.trash.collectAsState()
     val context = LocalContext.current
     val sessions by Repo.sessions.collectAsState()
@@ -305,9 +325,25 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var confirmPlay by remember { mutableStateOf<String?>(null) }
     val play by Player.state.collectAsState()
-    var homeQuery by remember { mutableStateOf("") }
+    var homeQuery by HomeKeep::query
     // 探す欄はふだん隠し、右上の虫眼鏡で出す
-    var homeSearch by remember { mutableStateOf(false) }
+    var homeSearch by HomeKeep::searching
+    // 押して開いたときだけキーボードを出す（記録を見て戻ったときは出さない）
+    var focusSearch by remember { mutableStateOf(false) }
+    // 文の中は長いので、裏で探す。打っている間は、前の結果を出しておく
+    val found by androidx.compose.runtime.produceState(HomeKeep.found, sessions, homeQuery) {
+        if (homeQuery.isBlank()) value = null
+        else {
+            if (value?.query != homeQuery) delay(150)
+            value = withContext(Dispatchers.Default) { Search.all(sessions, homeQuery) }
+        }
+        HomeKeep.found = value
+    }
+    val listState = rememberLazyListState(HomeKeep.index, HomeKeep.offset)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { HomeKeep.index = listState.firstVisibleItemIndex; HomeKeep.offset = listState.firstVisibleItemScrollOffset }
+    }
+    val homeScope = rememberCoroutineScope()
     // ラベルの並び替え
     var sorting by remember { mutableStateOf(false) }
     /** 開いている日（最初は今日だけ開く） */
@@ -315,7 +351,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
     val homeSt = remember { Settings(context) }
     var openDays by remember { mutableStateOf(homeSt.openDays ?: setOf(fmtDay(System.currentTimeMillis()))) }
     val shown = sessions.filter { s ->
-        (filter == null || filter in s.labels) && (homeQuery.isBlank() || matchesSession(s, homeQuery))
+        (filter == null || filter in s.labels) && (homeQuery.isBlank() || found?.bySession?.containsKey(s.id) == true)
     }
     // 画面に並んでいる順（続けて再生するときの「次」）
     val ordered = shown.groupBy { fmtDay(it.startedAt) }.values.flatMap { l -> l.sortedBy { it.startedAt } }
@@ -324,6 +360,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
         Header("たぺいノート", null) {
             IconBtn(Icons.Default.Search, "探す") {
                 homeSearch = !homeSearch
+                focusSearch = homeSearch
                 if (!homeSearch) homeQuery = ""
             }
             IconBtn(Icons.Default.Favorite, "ほめたい人") { onPraise() }
@@ -338,7 +375,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
             UpdateBanner()
             // はじめての人の案内（キーが入っている人・終えた人・閉じた人には出さない）
             var setupOpen by remember { mutableStateOf(!homeSt.setupDone) }
-            if (setupOpen && live.sessionId == null) SetupCard(homeSt, onOpen = onSetup) { homeSt.setupDone = true; setupOpen = false }
+            if (setupOpen && live.sessionId == null && !homeSearch) SetupCard(homeSt, onOpen = onSetup) { homeSt.setupDone = true; setupOpen = false }
             Spacer(Modifier.height(8.dp))
             // 録音中は、同じ場所を「録音中の画面へ戻る」にする（1回押しただけで、いまの録音が止まらないように）
             val recId = live.sessionId?.takeIf { r -> sessions.any { it.id == r } }
@@ -370,16 +407,20 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
             // 探す（タイトル・話し手・ラベル・文章）。虫眼鏡を押したときだけ出す
             if (homeSearch) {
                 val searchFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
+                LaunchedEffect(Unit) { if (focusSearch) runCatching { searchFocus.requestFocus() } }
                 OutlinedTextField(
-                    value = homeQuery, onValueChange = { homeQuery = it },
+                    value = homeQuery, onValueChange = { homeQuery = it; homeScope.launch { listState.scrollToItem(0) } },
                     placeholder = { Text("探す（タイトル・話し手・文章）") }, singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = { IconBtn(Icons.Default.Close, "閉じる") { homeQuery = ""; homeSearch = false } },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).focusRequester(searchFocus),
                 )
             }
-            TextButton(onClick = onPlan) { Text("📅 予定から枠を作る（大会のプログラムなど）") }
+            // 探している間は、結果が見えるように出さない
+            if (!homeSearch) FlowRow {
+                TextButton(onClick = onPlan) { Text("📅 予定から枠を作る") }
+                if (remember(sessions) { sessions.any(MarkList::has) }) TextButton(onClick = onMarkers) { Text("🖍 マーカー") }
+            }
             // ラベルで絞り込む（1行。「すべて」は固定で、ほかは横にスクロール。右端で並び替え）
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                 FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text("すべて") })
@@ -413,7 +454,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), state = listState) {
             val groups = shown.groupBy { fmtDay(it.startedAt) }
             groups.forEach { (day, list) ->
                 // 探しているとき・録音中の日は開いておく
@@ -428,8 +469,10 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
                 if (open) list.sortedBy { it.startedAt }.forEach { s ->
                 item(key = s.id) {
                 val recording = live.sessionId == s.id
+                val hit = if (homeQuery.isBlank()) null else found?.bySession?.get(s.id)
                 Card(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpen(s.id, false, homeQuery.trim()) },
+                    // 題や話し手だけに合ったときは、ふつうに開く
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpen(s.id, false, if (hit != null && hit.count > 0) homeQuery.trim() else "") },
                 ) {
                     Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -492,6 +535,12 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
                                 }
                             }
                         }
+                        // 探しているとき：見つかった所の前後の文（押すとそこへ）
+                        hit?.snippets?.forEachIndexed { n, sn -> SnippetRow(sn) { onHit(s.id, homeQuery.trim(), n) } }
+                        if (hit != null && hit.count > hit.snippets.size) Text(
+                            "ほか ${hit.count - hit.snippets.size} か所",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 2.dp),
+                        )
                         // 突然音が出ないよう、再生の前に確かめる
                         if (confirmPlay == s.id) {
                             val rest = ordered.dropWhile { it.id != s.id }.drop(1).filter { it.segments.isNotEmpty() }
@@ -543,7 +592,12 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
             if (shown.isEmpty()) {
                 item {
                     Text(
-                        if (filter == null) "まだ記録がありません" else "「$filter」の記録はありません",
+                        when {
+                            homeQuery.isNotBlank() && found == null -> "探しています…"
+                            homeQuery.isNotBlank() -> "「${homeQuery.trim()}」は見つかりませんでした" + if (filter != null) "（「$filter」の中）" else ""
+                            filter == null -> "まだ記録がありません"
+                            else -> "「$filter」の記録はありません"
+                        },
                         color = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.padding(16.dp),
                     )
@@ -580,11 +634,28 @@ private fun DayHeader(day: String, count: Int, open: Boolean, recording: Boolean
     }
 }
 
-private fun matchesSession(s: Session, q: String): Boolean {
-    val t = q.trim()
-    if (t.isEmpty()) return true
-    if (s.title.contains(t, true) || s.speaker.contains(t, true) || s.labels.any { it.contains(t, true) }) return true
-    return s.segments.any { (displayText(it) ?: "").contains(t, true) }
+/** 一覧で、見つかった言葉の前後の文を出す行 */
+@Composable
+private fun SnippetRow(s: Search.Snippet, onClick: () -> Unit) {
+    Text(
+        buildAnnotatedString {
+            append(s.before)
+            withStyle(SpanStyle(background = SEARCH_COLOR, fontWeight = FontWeight.Bold)) { append(s.word) }
+            append(s.after)
+        },
+        style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 8.dp)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+    )
+}
+
+/** その項目の、上から frac の所を、画面の真ん中あたりに出す（長い段落の途中でも、画面の外にならないように） */
+private suspend fun androidx.compose.foundation.lazy.LazyListState.center(item: Int, frac: Float) {
+    if (layoutInfo.visibleItemsInfo.none { it.index == item }) scrollToItem(item)
+    val li = layoutInfo
+    val v = li.visibleItemsInfo.firstOrNull { it.index == item } ?: return
+    animateScrollBy(v.offset + v.size * frac - (li.viewportStartOffset + li.viewportEndOffset) / 2f)
 }
 
 /** 記録の情報（タイトル・話し手・ラベル・録音日時・録音時間）をその場で直す欄 */
@@ -705,7 +776,7 @@ private fun UpdateBanner() {
 // ---------------- 記録 ----------------
 
 @Composable
-fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: () -> Unit, onSettings: () -> Unit, onNext: (String) -> Unit = {}) {
+fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: () -> Unit, onSettings: () -> Unit, onNext: (String) -> Unit = {}, initialHit: Int = 0, initialMark: Int = -1) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessions by Repo.sessions.collectAsState()
@@ -756,7 +827,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     // 一覧の検索から開いたときは、その言葉に印を付けた状態で開く
     var searching by remember { mutableStateOf(initialQuery.isNotBlank()) }
     var query by remember { mutableStateOf(initialQuery) }
-    var hitPos by remember { mutableStateOf(0) }
+    var hitPos by remember { mutableStateOf(initialHit) }
 
     /** 直している区間と、入力中の文（画面の段落が並び替わっても消えないよう、ここで持つ） */
     var editState by remember { mutableStateOf<EditState?>(null) }
@@ -829,6 +900,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     }
 
     val listState = rememberLazyListState()
+    // この記録のマーカーの一覧
+    val marks = remember(rows) { if (MarkList.has(s)) MarkList.items(rows) else emptyList() }
+    var marksOpen by remember { mutableStateOf(false) }
+    fun openMarks() { keepEdit(); editState = null; marksOpen = true }
     // いちばん下について行くか。自分で上へスクロールしたら止め、いちばん下まで戻ったらまたついて行く
     var following by remember { mutableStateOf(true) }
     LaunchedEffect(listState.isScrollInProgress) {
@@ -852,6 +927,8 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             Box {
                 IconBtn(Icons.Default.MoreVert, "その他") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    MenuHeader("見る")
+                    MenuItem("🖍", "マーカーの一覧" + if (marks.isNotEmpty()) "（${marks.size}）" else "", enabled = marks.isNotEmpty()) { menu = false; openMarks() }
                     MenuHeader("再生")
                     MenuItem("▶️", "録音を再生", enabled = live.sessionId == null && s.segments.isNotEmpty()) {
                         menu = false
@@ -929,9 +1006,9 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             }
         }
 
-        // 見つかった段落（何番目の段落か）
+        // 見つかった所（同じ段落の中のものも、1つずつ）
         val hits = remember(rows, query) {
-            if (query.isBlank()) emptyList() else rows.indices.filter { rows[it].text.contains(query, ignoreCase = true) }
+            Search.hits(rows.map { it.text }, query)
         }
         if (searching) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -946,7 +1023,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    if (query.isBlank()) "" else if (hits.isEmpty()) "0" else "${hitPos + 1}/${hits.size}",
+                    if (query.isBlank()) "" else if (hits.isEmpty()) "0" else "${hitPos.coerceIn(0, hits.size - 1) + 1}/${hits.size}",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -961,21 +1038,35 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         // 段落より前にある項目（要約の枠と、ほめたい人の枠）の数
         val itemOffset = if (s.completed || s.summary != null) 2 else 0
         LaunchedEffect(hits, hitPos) {
-            if (hits.isNotEmpty()) listState.animateScrollToItem(hits[hitPos.coerceIn(0, hits.size - 1)] + itemOffset)
+            val h = hits.getOrNull(hitPos.coerceIn(0, (hits.size - 1).coerceAtLeast(0))) ?: return@LaunchedEffect
+            listState.center(h.row + itemOffset, h.pos.toFloat() / rows[h.row].text.length.coerceAtLeast(1))
         }
+        suspend fun goTo(m: MarkList.Item) = listState.center(m.row + itemOffset, m.pos.toFloat() / (rows.getOrNull(m.row)?.text?.length ?: 1).coerceAtLeast(1))
+        // マーカーのまとめから開いたとき：そのマーカーの所へ
+        LaunchedEffect(Unit) { marks.getOrNull(initialMark)?.let { goTo(it) } }
+        BackHandler(enabled = marksOpen) { marksOpen = false }
         if (showInfo) {
             InfoPanel(s, if (isRec) live.elapsedMs(now) else null, infoMax) { showInfo = false }
         } else {
             // タイトルの下に、話し手・ラベルを小さく。押すと情報欄を開く
-            Text(
-                listOfNotNull(
-                    s.speaker.ifBlank { null },
-                    s.labels.joinToString(" ") { "#$it" }.ifBlank { null },
-                ).joinToString("・").ifBlank { "＋ 話し手・ラベルを入れる" },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.fillMaxWidth().clickable { showInfo = true }.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    listOfNotNull(
+                        s.speaker.ifBlank { null },
+                        s.labels.joinToString(" ") { "#$it" }.ifBlank { null },
+                    ).joinToString("・").ifBlank { "＋ 話し手・ラベルを入れる" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.weight(1f).clickable { showInfo = true }.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+                // マーカーがあれば数を出す。押すと一覧
+                if (marks.isNotEmpty()) Text(
+                    "🖍 ${marks.size}",
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                    modifier = Modifier.clickable { if (marksOpen) marksOpen = false else openMarks() }
+                        .semantics { contentDescription = "マーカーの一覧" }.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
         NoticeBar()
         val nextSlot = remember(sessions, id) { Meetings.next(sessions, s) }
@@ -1055,7 +1146,7 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
         HorizontalDivider()
 
         // ほかの帯が出ている間・録音中は、場所を取らないよう出さない
-        if (hint && !isRec && cut == null && askRedo == null && !askPlay && !searching && renaming == null && rows.any { it.text.length > 1 }) Row(
+        if (hint && !isRec && !marksOpen && cut == null && askRedo == null && !askPlay && !searching && renaming == null && rows.any { it.text.length > 1 }) Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp),
         ) {
@@ -1186,6 +1277,11 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
             ) { Text("⬇ 最新へ") }
+        }
+        if (marksOpen && marks.isNotEmpty()) MarkerPanel(marks, onClose = { marksOpen = false }) { m ->
+            marksOpen = false
+            following = false // 録音中でも、いちばん下へ戻さない
+            scope.launch { goTo(m) }
         }
         }
 
@@ -1854,7 +1950,7 @@ private fun markerColor(c: Char) = when (c) {
 }
 
 /** 色を選ぶ丸 */
-private fun markerDot(c: Char) = when (c) {
+internal fun markerDot(c: Char) = when (c) {
     'y' -> androidx.compose.ui.graphics.Color(0xFFFFD43B)
     'r' -> androidx.compose.ui.graphics.Color(0xFFFF6B6B)
     else -> androidx.compose.ui.graphics.Color(0xFF40C057)
@@ -2433,7 +2529,7 @@ private class MarkerTransformation(private val highlights: List<String>) : andro
 
 /** マーカーの色の丸 */
 @Composable
-private fun ColorDot(c: Char, selected: Boolean, onClick: () -> Unit) {
+internal fun ColorDot(c: Char, selected: Boolean, onClick: () -> Unit) {
     val name = when (c) { 'y' -> "黄"; 'r' -> "赤"; else -> "緑" }
     Box(
         Modifier.size(40.dp).clickable(onClick = onClick).semantics { contentDescription = "マーカーの色：$name" },

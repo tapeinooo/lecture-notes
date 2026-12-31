@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -110,6 +112,16 @@ class BigTextScreenTest(private val scale: Float) {
     @Test fun 一覧の題とボタン() {
         screen { HomeScreen({ _, _, _ -> }, {}, {}, {}) }
         oneLine("たぺいノート"); oneLine("新しく録音する")
+    }
+
+    @Test fun マーカーがあるときのボタン() {
+        val id = session(false)
+        Repo.updateSegment(id, 1) { it.copy(highlights = listOf("g|作り物")) }
+        var open by androidx.compose.runtime.mutableStateOf(false)
+        screen { if (open) DetailScreen(id, false, "", {}, {}) else HomeScreen({ _, _, _ -> }, {}, {}, {}) }
+        oneLine("📅 予定から枠を作る"); oneLine("🖍 マーカー")
+        open = true; step()
+        oneLine("🖍 1")
     }
 
     @Test fun 設定のタブ() {
