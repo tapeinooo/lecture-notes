@@ -12,13 +12,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -94,4 +101,27 @@ class RecordingScreenTest {
     @Test fun マーカーを付けた記録で録音中に題を入れる() = typeTitle(marked = true, label = null)
 
     @Test fun 討議の録音中に題を入れる() = typeTitle(marked = false, label = Members.LABEL)
+
+    /** 長い段落いっぱいのマーカー（区間ごとに分けて保存されている）を、1回で消せるか */
+    @Test fun 長いマーカーを一度に消す() {
+        val s = Repo.create("")
+        Repo.update(s.id) { x ->
+            x.copy(
+                recording = false,
+                segments = (1..12).map { i ->
+                    val t = "これは${i}番目の文です。毎日少しずつ続けると、だんだん楽になりますし、ほかの人にも教えてあげられます。"
+                    TestData.seg(i, t).copy(highlights = listOf("g|$t"))
+                },
+            )
+        }
+        rule.mainClock.autoAdvance = false
+        rule.setContent { MaterialTheme { Box(Modifier.width(400.dp).height(600.dp)) { DetailScreen(s.id, false, "", {}, {}) } } }
+        show()
+        rule.onNode(hasText("これは1番目の文です", substring = true)).performTouchInput { click(Offset(60f, 60f)) }
+        show()
+        // 段落の終わりは画面の外でも、ゴミ箱は見えている
+        rule.onNodeWithContentDescription("マーカーを消す").assertIsDisplayed().performClick()
+        show()
+        assertEquals(0, Repo.get(s.id)!!.segments.sumOf { it.highlights.size })
+    }
 }

@@ -1702,8 +1702,8 @@ private fun lineAfter(text: String, from: Int) = text.substring(from.coerceAtMos
 
 private data class SegRange(val start: Int, val end: Int, val seg: Segment, val text: String)
 
-/** すでにあるマーカーの位置（文字の範囲・区間・語句） */
-private data class HlRange(val start: Int, val end: Int, val seg: Segment, val entry: String)
+/** すでにあるマーカーの位置（文字の範囲・区間・語句）。lost は、文が書き換わって区間の最後に 🖍 で残した語句 */
+private data class HlRange(val start: Int, val end: Int, val seg: Segment, val entry: String, val lost: Boolean = false)
 
 /** 日本語の単語の切れ目 */
 private fun wordRange(text: String, off: Int): IntRange {
@@ -1776,7 +1776,7 @@ private fun PiecesText(
                         if (Marker.find(full, h).isEmpty() && full.trimEnd().endsWith(p.text.trimEnd())) {
                             val ns = length
                             withStyle(bg) { append(" 🖍$h") }
-                            hlRanges.add(HlRange(ns, length, g, e))
+                            hlRanges.add(HlRange(ns, length, g, e, lost = true))
                             notVerse.add(ns until length)
                         }
                     }
@@ -1860,6 +1860,20 @@ private fun PiecesText(
         selSaved = saved
     }
 
+    /** 押したマーカーを選ぶ。区間をまたいで引いた長いマーカーは、全部まとめて1本として選ぶ */
+    fun selectMarker(hl: HlRange) {
+        val group = if (hl.lost) listOf(hl) else {
+            val hls = built.hls.filter { !it.lost }
+            val spans = hls.map { Marker.Span(it.start, it.end, Marker.parse(it.entry).first) }
+            Marker.joined(spans, hls.indexOf(hl)) { k ->
+                built.text[k].isWhitespace() || built.segs.none { k in it.start until it.start + it.text.length }
+            }.map { hls[it] }
+        }
+        selRange = group.minOf { it.start } until group.maxOf { it.end }
+        selSaved = group.map { it.seg to it.entry }.distinctBy { (g, e) -> g.index to e }
+        selColor = Marker.parse(hl.entry).first
+    }
+
     fun removeSelected() {
         val sid = currentSessionId ?: return
         selSaved.forEach { (g, ph) -> Marker.remove(sid, g.index, ph) }
@@ -1877,8 +1891,20 @@ private fun PiecesText(
         return androidx.compose.ui.geometry.Offset(a.left, a.bottom) to androidx.compose.ui.geometry.Offset(b.right, b.bottom)
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth()) {
+    // 段落のうち画面に見えている範囲（段落の上からの px）。長い段落でも、マーカーの操作を見える所に出すため
+    var seenTop by remember { mutableStateOf(0f) }
+    var seenBottom by remember { mutableStateOf(Float.MAX_VALUE) }
+    var textH by remember { mutableStateOf(0) }
+
+    Box(
+        Modifier.fillMaxWidth().onGloballyPositioned {
+            val y = it.positionInWindow().y
+            val b = it.boundsInWindow()
+            seenTop = b.top - y
+            seenBottom = b.bottom - y
+        },
+    ) {
+        Row(Modifier.fillMaxWidth().onGloballyPositioned { textH = it.size.height }) {
             Text(
                 built.text,
                 style = MaterialTheme.typography.bodyLarge,
@@ -1958,17 +1984,12 @@ private fun PiecesText(
                                     // タップ
                                     val url = built.urls.firstOrNull { startOff in it.first until it.second }
                                     val who = built.speakers.firstOrNull { startOff in it.first }
-                                    val hl = built.hls.firstOrNull { startOff in it.start until it.end }
+                                    val hl = built.hls.lastOrNull { startOff in it.start until it.end } // 重なっていたら、上に見えている色
                                     when {
                                         selRange != null && hl == null -> { selRange = null; selSaved = emptyList() }
                                         url != null -> Scripture.open(context, url.third)
                                         who != null -> onSpeaker(who.second, lineAfter(built.text.text, who.first.last + 1))
-                                        hl != null -> {
-                                            // マーカーを選ぶ（同じ語句の範囲をまとめる）
-                                            selRange = hl.start until hl.end
-                                            selSaved = listOf(hl.seg to hl.entry)
-                                            selColor = Marker.parse(hl.entry).first
-                                        }
+                                        hl != null -> selectMarker(hl)
                                         else -> segAt(startOff)?.let { r ->
                                             // 押した文字の位置 → 区間の文の中の位置（カーソルをそこに置く）
                                             val full = displayText(r.seg) ?: ""
@@ -2017,9 +2038,20 @@ private fun PiecesText(
                 }
             }
         }
-        // マーカーを選んでいるときの小さな操作
-        selRange?.let { r ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = GUTTER)) {
+        // マーカーを選んでいるときの小さな操作。ふだんは段落のすぐ下、そこが画面の外なら、見えている所の下の方に浮かせる
+        if (selRange != null) {
+            val barH = 44.dp
+            Spacer(Modifier.height(with(density) { textH.toDp() } + barH))
+            Surface(
+                color = cs.surfaceVariant, shape = RoundedCornerShape(22.dp), shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().padding(end = GUTTER).height(barH).offset {
+                    val h = barH.toPx()
+                    val y = if (textH + h <= seenBottom + 2f) textH.toFloat()
+                    else (seenBottom - h - 56.dp.toPx()).coerceAtLeast(seenTop).coerceIn(0f, textH.toFloat())
+                    androidx.compose.ui.unit.IntOffset(0, y.toInt())
+                },
+            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
                 // 色：押すとこのマーカーの色が変わり、次から引く色にもなる
                 Marker.COLORS.forEach { c ->
                     ColorDot(c, selected = c == selColor) {
@@ -2037,6 +2069,7 @@ private fun PiecesText(
                 IconBtn(Icons.Default.Delete, "マーカーを消す", tint = cs.error) { removeSelected() }
                 Spacer(Modifier.width(4.dp))
                 OkBtn(desc = "マーカーを確定") { selRange = null; selSaved = emptyList() }
+            }
             }
         }
     }

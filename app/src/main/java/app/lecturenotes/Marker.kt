@@ -73,4 +73,36 @@ object Marker {
         }
         return out
     }
+
+    /** 画面の文の中の、色が付いている範囲（end は含まない） */
+    data class Span(val start: Int, val end: Int, val color: Char)
+
+    /**
+     * 押した所のマーカーと、見た目がひと続きになっている同じ色のマーカーの番号を、まとめて返す。
+     * 長く引いたマーカーは区間（約15秒）ごとに分けて保存しているので、押したときは1本として扱う。
+     * canSkip：間にあっても、つながっているとみなす文字の位置（空白・改行・★の印など）
+     */
+    fun joined(spans: List<Span>, at: Int, canSkip: (Int) -> Boolean): List<Int> {
+        val color = spans.getOrNull(at)?.color ?: return emptyList()
+        var start = spans[at].start
+        var end = spans[at].end
+        val picked = sortedSetOf(at)
+        do {
+            var grew = false
+            for ((i, s) in spans.withIndex()) {
+                if (i in picked || s.color != color) continue
+                val touches = when {
+                    s.start > end -> (end until s.start).all(canSkip)
+                    s.end < start -> (s.end until start).all(canSkip)
+                    else -> true
+                }
+                if (!touches) continue
+                picked.add(i)
+                start = minOf(start, s.start)
+                end = maxOf(end, s.end)
+                grew = true
+            }
+        } while (grew)
+        return picked.toList()
+    }
 }
