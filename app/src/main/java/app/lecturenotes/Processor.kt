@@ -119,11 +119,14 @@ object Processor {
         return seg.rawEngine == "local" && settings.mode != Mode.LOCAL
     }
 
+    /** 文字起こしからやり直すのを待っているか（「端末内」だけを使う設定の間は、やり直さない） */
+    private fun redoing(seg: Segment): Boolean = Redo.waiting(seg) && settings.mode != Mode.LOCAL
+
     data class Pending(val stt: Int, val fast: Int, val polish: Int)
 
     fun pendingCounts(s: Session): Pending {
         val st = settings
-        val stt = s.segments.count { needsStt(it) }
+        val stt = s.segments.count { needsStt(it) || redoing(it) }
         val fmt = if (!st.formatEnabled) 0 else s.segments.count { !it.silent && it.edited == null && it.formatted == null && !it.raw.isNullOrBlank() }
         val pol = if (!st.formatEnabled || !st.polishEnabled) 0 else s.segments.count { !it.silent && it.edited == null && !it.polished && !it.raw.isNullOrBlank() }
         return Pending(stt, fmt, pol)
@@ -160,6 +163,19 @@ object Processor {
         if (online) {
             for (s in sessions) {
                 val seg = s.segments.firstOrNull { needsStt(it) } ?: continue
+                when (transcribe(s, seg)) {
+                    Outcome.DONE -> return true
+                    Outcome.UNAVAILABLE -> break
+                }
+            }
+        }
+
+        // 文字起こしからのやり直し。録音中は、いまの話の清書と無料枠を先にする（数か所だけならすぐ、全部のときは録音が終わってから）
+        if (online) {
+            val recording = sessions.any { it.recording }
+            for (s in sessions) {
+                if (recording && Redo.count(s) > 5) continue
+                val seg = s.segments.firstOrNull { redoing(it) } ?: continue
                 when (transcribe(s, seg)) {
                     Outcome.DONE -> return true
                     Outcome.UNAVAILABLE -> break
@@ -231,7 +247,11 @@ object Processor {
         val k = failKey(s, seg)
         val n = (failures[k] ?: 0) + 1
         failures[k] = n
-        if (n >= 3 && seg.raw == null) {
+        if (n >= 3 && seg.redo) {
+            // やり直しがうまくいかない所は、前の文のままにする
+            failures.remove(k)
+            Repo.updateSegment(s.id, seg.index, Redo::cancel)
+        } else if (n >= 3 && seg.raw == null) {
             Repo.updateSegment(s.id, seg.index) { it.copy(raw = "", rawEngine = "error", error = msg) }
         }
         status.value = "${c.model}: $msg"
@@ -331,7 +351,9 @@ object Processor {
     private fun transcribe(s: Session, seg: Segment): Outcome {
         val file = Repo.audioFile(s.id, seg)
         if (!file.exists()) {
-            Repo.updateSegment(s.id, seg.index) { it.copy(raw = "", rawEngine = "error", error = "音声ファイルがありません") }
+            Repo.updateSegment(s.id, seg.index) {
+                if (seg.redo) Redo.cancel(it) else it.copy(raw = "", rawEngine = "error", error = "音声ファイルがありません")
+            }
             return Outcome.DONE
         }
         val glossary = Glossary.load(app)
@@ -364,8 +386,10 @@ object Processor {
 
     private fun save(s: Session, seg: Segment, text: String, c: Cand) {
         Repo.updateSegment(s.id, seg.index) {
+            if (it.redo) Redo.apply(it, text, c.provider, c.model)
+            else if (seg.redo) it // 聞いている間に、やり直しをやめた
             // 起こし直したら整形もやり直す
-            it.copy(raw = text, rawEngine = c.provider, rawModel = c.model, formatted = null, formatModel = null, error = null)
+            else it.copy(raw = text, rawEngine = c.provider, rawModel = c.model, formatted = null, formatModel = null, error = null)
         }
         checkNoText(s.id)
     }
@@ -747,13 +771,13 @@ object Processor {
     private fun polishBatchOf(s: Session): List<Segment>? {
         val size = settings.polishBatch.coerceIn(2, 30)
         val segs = s.segments
-        val first = segs.indexOfFirst { !it.silent && it.edited == null && !it.polished && it.formatted != null && !it.raw.isNullOrBlank() && !needsStt(it) }
+        val first = segs.indexOfFirst { !it.silent && it.edited == null && !it.polished && it.formatted != null && !it.raw.isNullOrBlank() && !needsStt(it) && !redoing(it) }
         if (first < 0) return null
         val batch = ArrayList<Segment>()
         for (i in first until segs.size) {
             val g = segs[i]
             if (g.silent || g.rawEngine == "error" || g.raw.isNullOrBlank()) continue
-            if (needsStt(g) || g.formatted == null || g.polished || g.edited != null) break
+            if (needsStt(g) || redoing(g) || g.formatted == null || g.polished || g.edited != null) break
             batch.add(g)
             if (batch.size >= size) return batch
         }

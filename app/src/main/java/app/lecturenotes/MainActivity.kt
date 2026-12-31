@@ -316,12 +316,26 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
             IconBtn(Icons.Default.SettingsIcon, "設定") { onSettings() }
         }
         NoticeBar()
+        KeptEditBar(null)
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text("版 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall)
             CrashBanner()
             UpdateBanner()
             Spacer(Modifier.height(8.dp))
-            Button(
+            // 録音中は、同じ場所を「録音中の画面へ戻る」にする（1回押しただけで、いまの録音が止まらないように）
+            val recId = live.sessionId?.takeIf { r -> sessions.any { it.id == r } }
+            if (recId != null) Button(
+                onClick = { onOpen(recId, false, "") },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) {
+                RecDot(blink = true, size = 14.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("録音中の画面へ戻る", style = MaterialTheme.typography.titleMedium)
+            } else Button(
                 onClick = {
                     // すぐ録音を始める（名前・話し手・ラベルは録音しながら入れられる）
                     // タイトルは空のまま始め、文字起こしの出だしを自動で入れる
@@ -329,8 +343,7 @@ fun HomeScreen(onOpen: (String, Boolean, String) -> Unit, onSettings: () -> Unit
                     RecorderService.start(context, s.id)
                     onOpen(s.id, true, "")
                 },
-                // 録音中なら、前の録音を止めてから新しく始める
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) {
                 RecDot(size = 14.dp)
                 Spacer(Modifier.width(8.dp))
@@ -747,6 +760,41 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
     var frozenRows by remember { mutableStateOf<List<Transcript.Para>?>(null) }
     LaunchedEffect(editState == null) { frozenRows = if (editState != null) liveRows else null }
     val rows = frozenRows ?: liveRows
+    /** 直している文を、✓ を押さなくても残す（ほかの所を押した・戻った・画面を離れたとき） */
+    fun keepEdit() {
+        val e = editState ?: return
+        if (Edits.keep(id, e)) {
+            val fixes = Corrections.extract(e.before, e.field.text)
+            if (fixes.isNotEmpty()) learned = e.segIndex to fixes
+        }
+    }
+    /** 表示を止めている間に文を保存・取り消ししたとき、止めている表示を今の文にする */
+    fun refreshFrozen() {
+        if (editState != null) Repo.get(id)?.let { frozenRows = Transcript.paragraphs(it) }
+    }
+    fun openEdit(segIndex: Int, cursor: Int) {
+        keepEdit()
+        refreshFrozen()
+        val g = Repo.get(id)?.segments?.firstOrNull { it.index == segIndex } ?: return
+        editCursorY = null
+        editState = EditState(segIndex, displayText(g) ?: "", cursor, g.edited)
+    }
+    // 直している間の「戻る」は、文を保存して入力欄を閉じる（記録の画面には残る）
+    BackHandler(enabled = editState != null) { keepEdit(); editState = null }
+    // 画面を離れるとき・アプリが裏に回ったときも、直している文を残す
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner, id) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_STOP) editState?.let { Edits.store(id, it) }
+        }
+        owner.lifecycle.addObserver(watch)
+        onDispose {
+            owner.lifecycle.removeObserver(watch)
+            editState?.let { Edits.keep(id, it) }
+        }
+    }
+    /** 全部やり直すのを確かめているところ（null = 聞いていない） */
+    var askRedo by remember(id) { mutableStateOf<RedoKind?>(null) }
     // 段落ごとの変わらない名前（上の段落が増えても、下の段落の状態がずれないように）
     val rowKeys = remember(rows) {
         val seen = HashMap<Int, Int>()
@@ -821,8 +869,10 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     MenuItem("✏️", "タイトル・話し手・ラベル") { menu = false; showInfo = true }
                     MenuItem("✂️", "まとめて消す（録り過ぎた所など）", enabled = !isRec && s.segments.isNotEmpty()) {
                         menu = false
+                        keepEdit()
                         editState = null
                         askPlay = false
+                        askRedo = null
                         cut = CutSel()
                     }
                     MenuHeader("AI にやり直させる（全部）")
@@ -837,22 +887,19 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                         Processor.status.value = "${marks.size}か所を、別の AI で聞き直します（今の文は、良くなるまで残ります）"
                         Processor.wake()
                     }
-                    MenuItem("✨", "整形だけ") {
-                        menu = false
-                        Repo.update(id) { ss -> ss.copy(segments = ss.segments.map { it.copy(formatted = null, polished = false) }) }
-                        Processor.wake()
-                    }
+                    MenuItem("✨", "整形だけ…", enabled = s.segments.isNotEmpty()) { menu = false; askRedo = RedoKind.FORMAT }
                     MenuItem("📝", "要約を作り直す", enabled = s.completed) {
                         menu = false
                         Repo.update(id) { it.copy(summary = null, summaryModel = null, praiseHints = null) }
                         Processor.wake()
                     }
-                    MenuItem("🔁", "文字起こしから") {
+                    val redoLeft = Redo.count(s)
+                    if (redoLeft > 0) MenuItem("✋", "文字起こしのやり直しをやめる（残り${redoLeft}か所）") {
                         menu = false
-                        Repo.update(id) { ss ->
-                            ss.copy(segments = ss.segments.map { it.copy(raw = null, rawEngine = null, formatted = null, polished = false, error = null) })
-                        }
-                        Processor.wake()
+                        Repo.update(id) { ss -> ss.copy(segments = ss.segments.map(Redo::cancel)) }
+                    } else MenuItem("🔁", "文字起こしから…", enabled = Redo.targets(s).isNotEmpty() && Settings(context).mode != Mode.LOCAL) {
+                        menu = false
+                        askRedo = RedoKind.LISTEN
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     MenuItem("🗑", "削除", danger = true, enabled = !isRec) { menu = false; confirmDelete = true }
@@ -937,6 +984,22 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     onClick = { askPlay = false; Player.play(context, id, 0) },
                     modifier = Modifier.size(40.dp),
                 ) { Icon(Icons.Default.PlayArrow, contentDescription = "最初から再生する") }
+            }
+        }
+        // 全部やり直す前の確認
+        askRedo?.let { kind ->
+            RedoBar(s, kind, onCancel = { askRedo = null }) {
+                askRedo = null
+                Repo.update(id) { ss ->
+                    ss.copy(segments = ss.segments.map { g ->
+                        when {
+                            kind == RedoKind.LISTEN -> Redo.mark(g)
+                            g.edited != null -> g // 自分で直した文は変えない
+                            else -> g.copy(formatted = null, polished = false)
+                        }
+                    })
+                }
+                Processor.wake()
             }
         }
         cut?.let { c ->
@@ -1046,11 +1109,11 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                     talk = s.isTalk || s.isDiscussion,
                     onSpeaker = { who, line -> renaming = who; renamingLine = line },
                     praised = praiseItems.filter { it.note != null },
-                    onEdit = { g, cursor -> editCursorY = null; editState = EditState(g.index, displayText(g) ?: "", cursor) },
+                    onEdit = { g, cursor -> openEdit(g.index, cursor) },
                     onMark = { Marker.toggleWhole(id, it.index) },
                 ) { g ->
                     InlineEditor(
-                        s, g, editState ?: EditState(g.index, displayText(g) ?: "", 0),
+                        s, g, editState ?: EditState(g.index, displayText(g) ?: "", 0, g.edited),
                         onCursorY = { editCursorY = it },
                         onClose = { editState = null },
                         onLearned = { fixes -> learned = g.index to fixes },
@@ -1143,7 +1206,9 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
                 )
             }
             busy?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-            learned?.let { (segIndex, fixes) ->
+            KeptEditBar(id) { refreshFrozen() }
+            // 続けてほかの文を直している間は出さず、入力欄を閉じてから出す（キーボードで狭いため）
+            if (editState == null) learned?.let { (segIndex, fixes) ->
                 LearnedBar(s, segIndex, fixes) { learned = null }
             }
             noteFor?.let { t ->
@@ -1183,6 +1248,61 @@ fun DetailScreen(id: String, openInfo: Boolean, initialQuery: String, onBack: ()
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("やめる") } },
         )
+    }
+}
+
+private enum class RedoKind { LISTEN, FORMAT }
+
+/** 全部やり直す前に、その場で確かめる帯 */
+@Composable
+private fun RedoBar(s: Session, kind: RedoKind, onCancel: () -> Unit, onOk: () -> Unit) {
+    val n = Redo.targets(s)
+    val ms = n.sumOf { it.endMs - it.startMs }
+    val kept = s.segments.count { it.edited != null }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            if (kind == RedoKind.LISTEN) "🔁 文字起こしから全部やり直しますか？（録音 ${fmtClock(ms)}）" else "✨ 整形を全部やり直しますか？",
+            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+        )
+        Text(
+            buildString {
+                if (kind == RedoKind.LISTEN) {
+                    append("今の文は、新しい文が届くまで残ります。今日の無料枠を使い、長い話は翌日までかかることがあります。")
+                    if (s.recording) append("録音が終わってから始めます。")
+                } else append("終わるまで、整形する前の文に戻ります。")
+                if (kept > 0) append("自分で直した${kept}か所は変えません。")
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
+            TextButton(onClick = onCancel) { Text("やめる") }
+            Button(onClick = onOk) { Text("やり直す") }
+        }
+    }
+}
+
+/** ✓ を押さずに閉じた直しを保存したときの帯。しばらくすると消える */
+@Composable
+private fun KeptEditBar(sessionId: String?, onUndone: () -> Unit = {}) {
+    val kept by Edits.kept.collectAsState()
+    val k = kept ?: return
+    if (sessionId != null && k.sessionId != sessionId) return
+    LaunchedEffect(k) {
+        delay(15_000)
+        if (Edits.kept.value == k) Edits.kept.value = null
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = if (sessionId == null) 12.dp else 0.dp, vertical = 4.dp)
+            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp))
+            .padding(start = 10.dp),
+    ) {
+        Text("✓ 直した文を保存しました", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
+        TextButton(onClick = { Edits.undo(); onUndone() }) { Text("元に戻す") }
     }
 }
 
@@ -1272,6 +1392,14 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
             nextArmed = false
         }
     }
+    // ほかの記録を録音中に、こちらの録音を始めるときも2回押し（前の録音が止まるため）
+    var switchArmed by remember(s.id) { mutableStateOf(false) }
+    LaunchedEffect(switchArmed) {
+        if (switchArmed) {
+            delay(3000)
+            switchArmed = false
+        }
+    }
     /** 完了を押したとき、前の要約を作り直すか聞いているところ */
     var askRedo by remember(s.id) { mutableStateOf(false) }
     LaunchedEffect(stopArmed) {
@@ -1337,13 +1465,16 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { RecorderService.start(context, s.id) },
+                    onClick = {
+                        if (otherRec && !switchArmed) switchArmed = true
+                        else { switchArmed = false; RecorderService.start(context, s.id) }
+                    },
                     // ほかの記録を録音中なら、それを止めてから始める
                     modifier = Modifier.weight(2f),
                 ) {
                     RecDot(size = 12.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (s.segments.isEmpty()) "録音を始める" else "続きを録音する")
+                    Text(if (otherRec && switchArmed) "もう一度" else if (s.segments.isEmpty()) "録音を始める" else "続きを録音する")
                 }
                 // 完了：この話にもう録音を足さない。仕上げが済んだら要約を作る
                 if (s.segments.isNotEmpty()) {
@@ -1384,7 +1515,11 @@ private fun RecordControls(s: Session, isRec: Boolean, otherRec: Boolean, live: 
                     }
                 }
             }
-            if (otherRec) Text("いま録音中の記録は止めて、こちらで録音を始めます", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+            if (otherRec) Text(
+                if (switchArmed) "もう一度押すと、いま録音中の記録を止めて、こちらで録音を始めます" else "ほかの記録を録音中です",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (switchArmed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
         }
     }
 }
@@ -2114,10 +2249,8 @@ private fun InlineEditor(
     LaunchedEffect(g.index) { runCatching { focus.requestFocus() } }
 
     fun save() {
-        val edit = field.text
-        if (edit != before) {
-            val fixes = Corrections.extract(before, edit)
-            Repo.updateSegment(s.id, g.index) { it.copy(edited = Scripture.normalizeRefs(edit)) }
+        if (Edits.store(s.id, state)) {
+            val fixes = Corrections.extract(before, field.text)
             if (fixes.isNotEmpty()) {
                 onLearned(fixes)
             }
@@ -2163,7 +2296,7 @@ private fun InlineEditor(
                     })
                     DropdownMenuItem(text = { Text("文字起こしからやり直す") }, onClick = {
                         more = false
-                        Repo.updateSegment(s.id, g.index) { it.copy(raw = null, rawEngine = null, formatted = null, polished = false, edited = null, error = null, silent = false) }
+                        Repo.updateSegment(s.id, g.index) { Redo.mark(it.copy(edited = null, silent = false)) }
                         Processor.wake(); onClose()
                     })
                 }
@@ -2173,7 +2306,7 @@ private fun InlineEditor(
                 field = field.copy(selection = androidx.compose.ui.text.TextRange(sel.max))
             }
             Spacer(Modifier.weight(1f))
-            IconBtn(Icons.Default.Close, "やめる") { onClose() }
+            IconBtn(Icons.Default.Close, "やめる") { Edits.cancel(s.id, state); onClose() }
             Spacer(Modifier.width(4.dp))
             OkBtn { save() }
         }
@@ -2208,11 +2341,6 @@ private fun SmallBtn(label: String, enabled: Boolean = true, primary: Boolean = 
 }
 
 /** 入力欄の中のマーカー表示。文字の位置は変えず、色だけ付ける */
-/** 直している最中の状態 */
-class EditState(val segIndex: Int, val before: String, cursor: Int) {
-    var field by mutableStateOf(TextFieldValue(before, androidx.compose.ui.text.TextRange(cursor.coerceIn(0, before.length))))
-}
-
 private class MarkerTransformation(private val highlights: List<String>) : androidx.compose.ui.text.input.VisualTransformation {
     override fun filter(text: androidx.compose.ui.text.AnnotatedString): androidx.compose.ui.text.input.TransformedText {
         val t = text.text
@@ -2915,7 +3043,7 @@ private fun LabelSpeakerSettings() {
         )
         IconBtn(Icons.Default.Add, "ラベルを足す", enabled = newLabel.isNotBlank()) { Meta.addLabel(newLabel); newLabel = "" }
     }
-    SmallBtn("最初のラベル（集会・講演・大会・その他）に戻す") { Meta.resetLabels() }
+    SmallBtn("最初のラベル（${Meta.DEFAULT_LABELS.joinToString("・")}）に戻す") { Meta.resetLabels() }
     Text("話し手の候補（× で消す）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
     if (speakers.isEmpty()) Text("（まだありません。記録の情報に話し手を入れると増えます）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2940,7 +3068,9 @@ private fun QuotaSummary(st: Settings, @Suppress("UNUSED_PARAMETER") now: Long) 
         if (groqModels.isNotEmpty()) {
             val left = Usage.groqHoursLeft(groqModels)
             Text(
-                "文字起こし：Groq であと約 %.1f 時間ぶん（%d つのモデル、各 1 日 8 時間まで）".format(left, groqModels.size),
+                "文字起こし：Groq であと約 %d 分ぶん（%d つのモデル、それぞれ1日 %d 回・%d 時間まで）".format(
+                    (left * 60).toInt(), groqModels.size, Usage.GROQ_DAILY_REQUESTS, (Usage.GROQ_WHISPER_DAILY_SEC / 3600).toInt(),
+                ),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -2954,7 +3084,7 @@ private fun QuotaSummary(st: Settings, @Suppress("UNUSED_PARAMETER") now: Long) 
             )
         }
         Text(
-            "Groq は 1 日の音声の長さ、Gemini は 1 日の回数に上限があります（Gemini の残りはサービスが教えてくれないので、上限に達したら「休み」と出ます）。",
+            "Groq は 1 日の回数と音声の長さ、Gemini は 1 日の回数に上限があります（Gemini の残りはサービスが教えてくれないので、上限に達したら「休み」と出ます）。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.outline,
         )

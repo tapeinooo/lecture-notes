@@ -36,6 +36,8 @@ data class Segment(
     val speakerChecked: Boolean = false,
     /** あやしい所があるので、別の AI で聞き直すのを待っている（今の文は、良い結果が出るまで残す） */
     val recheck: Boolean = false,
+    /** 文字起こしからやり直すのを待っている（今の文は、新しい文が届くまで残す）。Redo を参照 */
+    val redo: Boolean = false,
 )
 
 data class Mark(val timeMs: Long, val note: String)
@@ -388,6 +390,7 @@ object Repo {
                     put("polished", g.polished)
                     put("speakerChecked", g.speakerChecked)
                     put("recheck", g.recheck)
+                    if (g.redo) put("redo", true)
                     g.edited?.let { put("edited", it) }
                     if (g.highlights.isNotEmpty()) put("highlights", JSONArray(g.highlights))
                     put("silent", g.silent)
@@ -426,6 +429,7 @@ object Repo {
                     polished = g.optBoolean("polished"),
                     speakerChecked = g.optBoolean("speakerChecked"),
                     recheck = g.optBoolean("recheck"),
+                    redo = g.optBoolean("redo"),
                     edited = g.optStr("edited"),
                     highlights = g.optJSONArray("highlights")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                     silent = g.optBoolean("silent"),
